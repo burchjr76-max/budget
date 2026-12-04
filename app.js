@@ -330,9 +330,22 @@ function viewScan() {
   else if (sc.status === 'saved') body = `<div class="alert good">${esc(sc.saved)} <button class="link" data-tab="transactions">See your transactions →</button></div>`;
   else if (sc.status === 'done') {
     const r = sc.receipt, p = sc.paystub, inc = payOn(today()).entry;
-    const kindSwitch = `<div class="row"><p class="muted" style="margin:0">I think this is a <b>${sc.kind === 'paystub' ? 'pay stub' : 'receipt'}</b>. Wrong? Switch it:</p>
-      <span class="seg"><button data-act="scanKind" data-value="receipt" class="${sc.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-act="scanKind" data-value="paystub" class="${sc.kind === 'paystub' ? 'on' : ''}">Pay stub</button></span></div>`;
-    const form = sc.kind === 'receipt' ? `<form data-form="scanReceipt">
+    const KN = { receipt: 'receipt', paystub: 'pay stub', statement: 'bank or card statement' };
+    const kindSwitch = `<div class="row"><p class="muted" style="margin:0">I think this is a <b>${KN[sc.kind]}</b>. Wrong? Switch it:</p>
+      <span class="seg">${Object.entries({ receipt: 'Receipt', paystub: 'Pay stub', statement: 'Statement' }).map(([k, l]) => `<button data-act="scanKind" data-value="${k}" class="${sc.kind === k ? 'on' : ''}">${l}</button>`).join('')}</span></div>`;
+    const st = sc.statement;
+    const form = sc.kind === 'statement' ? (st.rows.length ? `<form data-form="scanStatement">
+      <p>I found <b>${st.rows.length} transactions</b> from <b>${fmtDate(st.from)}</b> to <b>${fmtDate(st.to)}</b>.
+        Money out: <b>${money(st.rows.reduce((a, r) => a + (r.out || 0), 0))}</b>. Money in: <b class="in">${money(st.rows.reduce((a, r) => a + (r.in || 0), 0))}</b>.</p>
+      <p><label>Which account is this?<input name="account" list="accts2" value="${esc(st.account)}" required>
+        <datalist id="accts2"><option>TD Chequing</option><option>TD Savings</option><option>TD Visa</option></datalist></label></p>
+      <div class="scroll" style="max-height:360px;overflow:auto"><table class="stmt"><tr><th>Date</th><th>Description</th><th class="num">Out</th><th class="num">In</th></tr>
+        ${st.rows.map(r => `<tr><td class="d">${fmtDate(r.date)}</td><td class="desc">${esc(r.description)}</td><td class="num amt">${r.out != null ? money(r.out) : ''}</td><td class="num amt in">${r.in != null ? '+' + money(r.in) : ''}</td></tr>`).join('')}</table></div>
+      <p class="small muted">Look down the list: money out and money in should be in the right columns. Importing the same statement twice is safe; I skip ones I already have. Purchases you already scanned or got by email are matched, not doubled.</p>
+      <div class="btns"><button class="btn">Import ${st.rows.length} transactions</button><button type="button" class="btn secondary" data-act="scanReset">Cancel</button></div></form>`
+      : `<div class="alert warn">I couldn't find any transactions in this. If it's a TD statement, send me the text I read (below, with account numbers hidden) and I'll teach the app its layout.</div>
+      <div class="btns"><button type="button" class="btn secondary" data-act="scanReset">Start again</button></div>`)
+      : sc.kind === 'receipt' ? `<form data-form="scanReceipt">
       <p><label>Store<input name="description" value="${esc(r.store)}" placeholder="Store name" required></label></p>
       <div class="two"><p><label>Date<input type="date" name="date" value="${esc(r.date)}" required></label></p>
       <p><label>Total<input type="number" name="amount" step="0.01" min="0.01" value="${r.total == null ? '' : r.total.toFixed(2)}" required></label></p></div>
@@ -348,34 +361,35 @@ function viewScan() {
       <p><label class="check"><input type="checkbox" name="setPay" ${!inc || (p.net && Math.abs(inc.amount - p.net) > 0.5) ? 'checked' : ''}> Use this as my regular pay from this date${inc ? ` (now ${money(inc.amount)} ${FREQ_LABEL[inc.frequency]})` : ''}</label></p>
       <div class="btns"><button class="btn">Save pay stub</button><button type="button" class="btn secondary" data-act="scanReset">Cancel</button></div></form>`;
     body = `<div class="card"><h2>Check the numbers, then save</h2>${kindSwitch}
-      ${(sc.kind === 'receipt' ? r.total == null : p.net == null) ? `<div class="alert warn">I couldn't find the ${sc.kind === 'receipt' ? 'total' : 'net pay'}. Please type it in. A sharper, brighter photo helps.</div>` : ''}
+      ${sc.kind !== 'statement' && (sc.kind === 'receipt' ? r.total == null : p.net == null) ? `<div class="alert warn">I couldn't find the ${sc.kind === 'receipt' ? 'total' : 'net pay'}. Please type it in. A sharper, brighter photo helps.</div>` : ''}
       ${form}
       <details><summary class="small">Show the text I read</summary><pre class="ocr">${esc(sc.text)}</pre></details></div>`;
   }
   return `
-  <h1>Scan a receipt or pay stub</h1><p class="lead">Take a photo or pick a PDF. It's read <b>on this device</b> and never uploaded. You check the numbers before anything is saved.</p>
+  <h1>Scan a receipt, pay stub or statement</h1><p class="lead">Take a photo or pick a PDF. It's read <b>on this device</b> and never uploaded. You check the numbers before anything is saved.</p>
   ${sc.status === 'reading' ? '' : `<div class="card">${pick}
-    <p class="small muted">For best results: lay it flat, use good light, and fill the screen with it. QuickBooks Workforce pay stubs work best as PDF files (download the stub, then choose it here).</p></div>`}
+    <p class="small muted">For best results: lay it flat, use good light, and fill the screen with it. QuickBooks Workforce pay stubs and TD bank or Visa statements work best as PDF files: download them, then choose them here.</p></div>`}
   ${body}
   <div class="card"><h2>When the same purchase shows up on your statement</h2><p class="small muted">If you import a TD statement later, scanned items are matched with the statement line (same amount, within a few days), so nothing is counted twice.</p></div>`;
 }
 
 function viewImport() {
   return `
-  <h1>Import TD statement files</h1><p class="lead">Load your past transactions from CSV files you download from TD EasyWeb. You can import the same file twice. I skip transactions I already have.</p>
+  <h1>Import TD statement files</h1><p class="lead">Load your past transactions from <b>PDF statements</b> or <b>CSV files</b> you download from TD EasyWeb. You can import the same file twice. I skip transactions I already have.</p>
   <div class="grid">
   <div class="card"><h2>How to download the file from TD</h2><ol class="steps">
     <li>Sign in to <b>EasyWeb</b> (TD online banking) in a web browser (Safari or Chrome works, even on your phone). The TD app can't export CSV files.</li>
     <li>Click the account (for example your chequing account or your TD credit card).</li>
     <li>Look for <b>Download</b> (sometimes an arrow icon above the transaction list).</li>
     <li>Choose the date range you want and the format <b>Spreadsheet (.csv)</b>, then save the file. On an iPhone it goes to the <i>Files</i> app, in <i>Downloads</i>.</li>
+    <li><b>PDF statements work too:</b> in EasyWeb open <i>Statements</i> (or <i>eStatements</i>), open one and save it. Choose it here or on the <button class="link" data-tab="scan">Scan</button> page, and you'll get a list to check before anything is imported.</li>
     <li>Do this once for each account you use, then load each file here.</li></ol>
     <p class="small muted">The transactions are saved in your private Google Sheet, behind your app password. Nothing is saved on GitHub.</p></div>
   <div class="card"><h2>Load a file</h2>
   <form data-form="importCsv">
     <p><label>Which account is this?<input name="account" list="accts" value="TD Chequing" required>
       <datalist id="accts"><option>TD Chequing</option><option>TD Savings</option><option>TD Visa</option><option>TD Credit Card</option></datalist></label></p>
-    <p><label>CSV file(s)<input type="file" name="files" accept=".csv,text/csv" multiple required></label></p>
+    <p><label>CSV or PDF file(s)<input type="file" name="files" accept=".csv,text/csv,.pdf,application/pdf" multiple required></label></p>
     <button class="btn">Import</button></form>
     <div id="importResult"></div></div></div>`;
 }
@@ -668,9 +682,10 @@ async function runScan(file) {
     if (m) m.textContent = msg; if (b) b.style.width = Math.round((frac || 0) * 100) + '%';
   };
   try {
-    const text = await Scan.readFile(file, progress);
+    const { text, lines } = await Scan.readFile(file, progress);
     if (!text.trim()) throw new Error("I couldn't find any text in that. Try a sharper, brighter photo.");
-    S.scan = { status: 'done', text, kind: Scan.guessKind(text), receipt: Scan.parseReceipt(text, today()), paystub: Scan.parsePayStub(text, today()) };
+    S.scan = { status: 'done', text, kind: Scan.guessKind(text), receipt: Scan.parseReceipt(text, today()), paystub: Scan.parsePayStub(text, today()),
+      statement: Scan.parseStatement(lines, text, today()) };
   } catch (e) {
     S.scan = { status: 'error', error: e.message || String(e) };
   }
@@ -738,6 +753,15 @@ const FORMS = {
       note: f.note, source: 'scan', account: 'Scanned receipt' });
     S.scan = { status: 'saved', saved: `Saved ${money(+f.amount)} at ${f.description}.` }; render();
   },
+  async scanStatement(f) {
+    const st = S.scan.statement;
+    busy(true);
+    try {
+      const r = await api('/api/import_csv', { account: f.account, text: Scan.statementCsv(st.rows) });
+      S.scan = { status: 'saved', saved: `Statement imported: ${r.added} new, ${r.merged} matched to things you already logged, ${r.duplicates} already here.` };
+      render();
+    } catch (e) { toast(e.message, true); } finally { busy(false); }
+  },
   async scanPay(f) {
     if (!f.logIncome && !f.setPay) return toast('Tick at least one of the two boxes.', true);
     if (f.setPay && !f.frequency) return toast("Pick how often you're paid, so I can work out your weekly and monthly pay.", true);
@@ -754,6 +778,8 @@ const FORMS = {
   addTx: f => act('/api/transaction/add', f, 'Added'),
   async importCsv(f, form) {
     const files = form.querySelector('[name=files]').files, out = [];
+    const pdf = [...files].find(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+    if (pdf) { S.tab = 'scan'; return runScan(pdf); } // PDF statements are read on the Scan page
     busy(true);
     for (const file of files) {
       try { const r = await api('/api/import_csv', { account: f.account, text: await readFile(file) });

@@ -49,9 +49,9 @@ const Scan = (() => {
     const pdfjs = await import(new URL('vendor/pdfjs/pdf.min.js?v=1', location.href).href);
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.js?v=1', location.href).href;
     const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
-    const pages = [];
-    for (let n = 1; n <= Math.min(doc.numPages, 3); n++) {
-      progress('Reading the PDF…', n / Math.min(doc.numPages, 3));
+    const pages = [], all = [], N = Math.min(doc.numPages, 15);
+    for (let n = 1; n <= N; n++) {
+      progress('Reading the PDF…', n / N);
       const page = await doc.getPage(n);
       const items = (await page.getTextContent()).items.filter(i => i.str && i.str.trim());
       if (items.length) {
@@ -61,18 +61,25 @@ const Scan = (() => {
           const y = it.transform[5], line = lines.find(l => Math.abs(l.y - y) < 3);
           if (line) line.parts.push(it); else lines.push({ y, parts: [it] });
         }
-        pages.push(lines.map(l => l.parts.sort((a, b) => a.transform[4] - b.transform[4]).map(p => p.str.trim()).join('  ')).join('\n'));
+        for (const l of lines) {
+          l.parts.sort((a, b) => a.transform[4] - b.transform[4]);
+          all.push({ page: n, parts: l.parts.map(p => ({ str: p.str.trim(), x: p.transform[4], right: p.transform[4] + (p.width || 0) })) });
+        }
+        pages.push(lines.map(l => l.parts.map(p => p.str.trim()).join('  ')).join('\n'));
       } else {
         // a scanned PDF (just a picture): draw it and read it like a photo
         const vp = page.getViewport({ scale: 2 });
         const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
         await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
         const w = await getOcr(progress);
-        pages.push((await w.recognize(c)).data.text);
+        const t = (await w.recognize(c)).data.text;
+        pages.push(t); textLines(t).forEach(l => all.push(l));
       }
     }
-    return pages.join('\n');
+    return { text: pages.join('\n'), lines: all };
   }
+  /** Lines of plain text, shaped like PDF lines but without positions. */
+  const textLines = t => String(t).split(/\r?\n/).filter(l => l.trim()).map(l => ({ parts: [{ str: l.trim(), x: null, right: null }] }));
 
   async function readFile(file, progress) {
     if (/pdf$/i.test(file.type) || /\.pdf$/i.test(file.name)) return readPdf(file, progress);
@@ -80,7 +87,8 @@ const Scan = (() => {
       throw new Error('Choose a photo or a PDF file.');
     const img = await prepareImage(file);
     const w = await getOcr(progress);
-    return (await w.recognize(img)).data.text;
+    const text = (await w.recognize(img)).data.text;
+    return { text, lines: textLines(text) };
   }
 
   // ---------- finding the numbers ----------
@@ -123,6 +131,11 @@ const Scan = (() => {
   const linesOf = text => String(text || '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 
   function guessKind(text) {
+    if (!/net\s*pay/i.test(text) && /statement|account\s*(summary|activity)|transactions?\b/i.test(text) && /balance/i.test(text)) {
+      const anyDate = new RegExp('(^|\\s)(' + MONS + ')[a-z]*\\.?\\s?\\d{1,2}(?!\\d)|^\\d{1,2}[\\/-]\\d{1,2}', 'i');
+      const dated = linesOf(text).filter(l => anyDate.test(l) && amountsIn(l).length).length;
+      if (dated >= 3) return 'statement';
+    }
     return /net\s*pay|gross\s*(pay|earnings)|pay\s*period|earnings|deductions|\bcpp\b|\bei\b|federal\s*tax|year[- ]to[- ]date|\bytd\b/i.test(text) ? 'paystub' : 'receipt';
   }
 
@@ -170,5 +183,106 @@ const Scan = (() => {
       frequency, employer };
   }
 
-  return { readFile, guessKind, parseReceipt, parsePayStub, datesIn, amountsIn };
+  // ---------- bank and credit card statements ----------
+  const MONS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEPT?|OCT|NOV|DEC';
+  // a date at the start of a statement line: NOV05, Nov 5, 11/05, 2026-11-05, 05 NOV
+  const DATE_TOKEN = new RegExp('^(?:(' + MONS + ')[a-z]*\\.?\\s?(\\d{1,2})(?!\\d)|(\\d{1,2})\\s?(' + MONS + ')[a-z]*\\b|(\\d{1,2})[\\/-](\\d{1,2})(?:[\\/-](\\d{2,4}))?(?![\\d.,])|(20\\d\\d)-(\\d{2})-(\\d{2}))', 'i');
+  const SKIP = /starting\s*balance|opening\s*balance|balance\s*forward|previous\s*(statement\s*)?balance|closing\s*balance|new\s*balance|ending\s*balance|^\s*totals?\b|sub\s*-?total|minimum\s*payment|credit\s*limit|available\s*credit|interest\s*rate|payment\s*due|page\s*\d|continued/i;
+  const OPENING = /starting\s*balance|opening\s*balance|balance\s*forward|previous\s*(statement\s*)?balance/i;
+
+  /** Pulls the statement's period out of its heading, so dates like "NOV05" get the right year. */
+  function statementEnd(text, today) {
+    const head = text.slice(0, 3000);
+    const ds = datesIn(head, '2100-01-01');
+    // TD style: "OCT 31/26 - NOV 28/26"
+    const re = new RegExp('\\b(' + MONS + ')[a-z]*\\s?(\\d{1,2})\\/(\\d{2})\\b', 'gi'); let m;
+    while ((m = re.exec(head))) { const v = mk(m[3], MON[m[1].toLowerCase()], m[2]); if (v) ds.push(v); }
+    const ok = ds.filter(d => d <= addDays(today, 31)).sort();
+    return ok.length ? ok[ok.length - 1] : today;
+  }
+  function addDays(s, n) { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+
+  function parseStatement(lines, text, today) {
+    const end = statementEnd(text, today), endY = +end.slice(0, 4), endM = +end.slice(5, 7);
+    const yearFor = m => (m > endM ? endY - 1 : endY);
+    // decide card or bank account from the heading only (a chequing statement can mention "TD VISA" in a payment line)
+    const heading = lines.slice(0, 12).map(l => l.parts.map(p => p.str).join(' ')).join('\n');
+    const isCard = /visa|mastercard|credit\s*card|amex|american\s*express/i.test(heading) && !/chequing|savings|account\s*no|withdrawals?/i.test(heading);
+    let cols = null, prevBal = null, lastDate = null;
+    const rows = [];
+    for (const line of lines) {
+      const whole = line.parts.map(p => p.str).join('  ').replace(/\s+/g, ' ').trim();
+      // column headings tell us where "money out", "money in" and "balance" sit on the page
+      if (/withdraw|debit/i.test(whole) && /deposit|credit/i.test(whole) && line.parts[0].x !== null) {
+        cols = {};
+        for (const p of line.parts) {
+          const c = (p.x + p.right) / 2;
+          if (/withdraw|debit|money\s*out|paid\s*out/i.test(p.str)) cols.out = { c, right: p.right };
+          else if (/deposit|credit|money\s*in|paid\s*in/i.test(p.str)) cols.in = { c, right: p.right };
+          else if (/balance/i.test(p.str)) cols.bal = { c, right: p.right };
+        }
+        if (!cols.out || !cols.in) cols = null;
+        continue;
+      }
+      // money amounts on this line, with where they sit
+      const amts = [];
+      for (const p of line.parts) {
+        const re = /(-?)\$?\s?(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)\s*(CR|-)?/g; let m;
+        while ((m = re.exec(p.str))) amts.push({ v: parseFloat(m[2].replace(/,/g, '') + '.' + m[3]), neg: !!(m[1] || m[4]), x: p.x, right: p.right, whole: line.parts.length > 1 && amountsIn(p.str).length === 1 });
+      }
+      if (OPENING.test(whole) && amts.length) { prevBal = amts[amts.length - 1].v; continue; }
+      if (!amts.length || SKIP.test(whole)) continue;
+      // the date: at the start of the line, or carried down from the line above
+      let date = null, rest = whole;
+      const dm = whole.match(DATE_TOKEN);
+      if (dm) {
+        if (dm[1]) date = mk(yearFor(MON[dm[1].toLowerCase()]), MON[dm[1].toLowerCase()], dm[2]);
+        else if (dm[4]) date = mk(yearFor(MON[dm[4].toLowerCase()]), MON[dm[4].toLowerCase()], dm[3]);
+        else if (dm[5]) date = dm[7] ? mk(dm[7], dm[5], dm[6]) : mk(yearFor(+dm[5]), dm[5], dm[6]);
+        else date = mk(dm[8], dm[9], dm[10]);
+        rest = whole.slice(dm[0].length);
+        const second = rest.trim().match(DATE_TOKEN); // credit cards show a posting date too
+        if (second) rest = rest.trim().slice(second[0].length);
+      } else {
+        // TD chequing puts the date after the amounts: "COFFEE  4.25  NOV05  1,230.31"
+        const inner = whole.match(new RegExp('\\s(' + MONS + ')[a-z]*\\s?(\\d{1,2})(?=\\s|$)', 'i'));
+        if (inner) { date = mk(yearFor(MON[inner[1].toLowerCase()]), MON[inner[1].toLowerCase()], inner[2]); rest = whole.replace(inner[0], ' '); }
+      }
+      if (date) lastDate = date; else date = lastDate;
+      if (!date) continue;
+      const desc = rest.replace(/(-?)\$?\s?(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)\s*(CR\b)?/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[-–\s]+|[-–\s]+$/g, '');
+      if (!/[A-Za-z]{2,}/.test(desc)) continue;
+      let out = null, inn = null, bal = null;
+      if (cols && amts.every(a => a.x !== null)) {
+        for (const a of amts) {
+          const pos = a.right;
+          const near = Object.entries(cols).sort((p, q) => Math.abs(p[1].right - pos) - Math.abs(q[1].right - pos))[0][0];
+          if (near === 'out') out = a.v; else if (near === 'in') inn = a.v; else bal = a.v;
+        }
+      } else if (amts.length >= 2 && !isCard) {
+        // amount then running balance: the change in balance tells us which way the money went
+        bal = amts[amts.length - 1].v; const a = amts[0].v;
+        if (prevBal !== null && Math.abs(prevBal - a - bal) < 0.011) out = a;
+        else if (prevBal !== null && Math.abs(prevBal + a - bal) < 0.011) inn = a;
+        else out = a;
+      } else {
+        const a = amts[0];
+        if (a.neg || /payment\s*(-\s*)?thank|refund|credit\s*(adj|voucher)|return/i.test(desc)) inn = a.v; else out = a.v;
+      }
+      if (bal !== null) prevBal = bal;
+      if (out === null && inn === null) continue;
+      rows.push({ date, description: desc.toUpperCase().slice(0, 100), out, in: inn });
+    }
+    const dates = rows.map(r => r.date).sort();
+    return { kind: 'statement', rows, from: dates[0] || '', to: dates[dates.length - 1] || '',
+      account: isCard ? 'TD Visa' : /savings/i.test(heading) && !/chequing/i.test(heading) ? 'TD Savings' : 'TD Chequing' };
+  }
+
+  /** Turns statement rows into the same CSV layout as a TD download, so they go through the normal import. */
+  function statementCsv(rows) {
+    const q = s => '"' + String(s).replace(/"/g, '""') + '"';
+    return rows.map(r => { const [y, m, d] = r.date.split('-'); return [`${m}/${d}/${y}`, q(r.description), r.out == null ? '' : r.out.toFixed(2), r.in == null ? '' : r.in.toFixed(2), ''].join(','); }).join('\n');
+  }
+
+  return { readFile, guessKind, parseReceipt, parsePayStub, parseStatement, statementCsv, datesIn, amountsIn };
 })();

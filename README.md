@@ -24,10 +24,10 @@ This GitHub page holds **only the app's code**, never your money data.
    3. **Transactions:** fix categories.
    4. **Categories & goals**
    5. **Savings**
-3. **Scan** receipts and pay stubs:
+3. **Scan** receipts, pay stubs and statements:
    - Open the **Scan** tab and take a photo, or choose a photo or PDF.
    - The app reads it on your device and fills in the numbers. You check them and save.
-   - QuickBooks Workforce pay stubs read best as downloaded PDFs.
+   - QuickBooks Workforce pay stubs and TD statements (chequing/debit and Visa) read best as downloaded PDFs. A statement shows a list of its transactions to check, then imports them all.
    - If the same purchase or paycheque later appears in a TD statement you import, the two are matched, so it isn't counted twice.
 4. **Back up often:** go to **Settings → Download a backup**. The app reminds you after 2 weeks.
 
