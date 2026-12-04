@@ -12,10 +12,11 @@ const pct = n => (isFinite(n) ? Math.round(n) : 0) + '%';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const PER_YEAR = { weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 };
 const FREQ_LABEL = { weekly: 'every week', biweekly: 'every 2 weeks', semimonthly: 'twice a month', monthly: 'once a month' };
+const PALETTE = ['#d9534f', '#e8913a', '#d4b106', '#4caf7a', '#2f9fb0', '#3b6fd1', '#7b5cc4', '#c2549b', '#8d6e63', '#607d8b'];
 const KIND_LABEL = { expense: 'Spending', income: 'Income', savings: 'Savings', debt: 'Credit card payment', ignore: 'Ignore (own transfers)' };
 
 let D = null;               // all data from the server
-const S = { tab: 'dashboard', period: 'month', spendN: 6, txSearch: '', txCat: '', txMonth: '', remember: true };
+const S = { tab: 'dashboard', period: 'month', range: 'cur', spendN: 6, txSearch: '', txCat: '', txMonth: '', remember: true };
 
 function ymd(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function parseD(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
@@ -70,7 +71,36 @@ function toast(msg, err) {
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), err ? 7000 : 3500);
 }
 function busy(on) { document.body.classList.toggle('busy', !!on); }
-async function load() { busy(true); try { await api('/api/data'); render(); } finally { busy(false); } }
+async function load() {
+  busy(true);
+  try {
+    await api('/api/data');
+    // Once, after the smarter sorting arrived: try again on everything still Uncategorized.
+    if (localStorage.getItem('myBudgetSortV') !== '2' && (D.transactions || []).some(t => t.category === 'Uncategorized' && !t.category_locked)) {
+      const r = await api('/api/recategorize', { only_uncategorized: true });
+      localStorage.setItem('myBudgetSortV', '2');
+      if (r && r.changed) setTimeout(() => toast(`Sorted ${r.changed} transaction(s) that were Uncategorized.`), 300);
+    }
+    render();
+  } finally { busy(false); }
+}
+async function setCat(el) {
+  let category = el.value;
+  if (category === '__new') {
+    const name = (prompt('Name for the new category (for example: Fishing, Pets, Kids):') || '').trim();
+    if (!name) { render(); return; }
+    const found = D.categories.find(c => c.name.toLowerCase() === name.toLowerCase());
+    if (found) category = found.name;
+    else {
+      const tx = D.transactions.find(t => t.id === +el.dataset.id);
+      try { await api('/api/category/save', { name, kind: tx && tx.is_credit ? 'income' : 'expense', goal: '', goal_period: 'month', keywords: '' }); }
+      catch (e) { toast(e.message, true); render(); return; }
+      category = name;
+    }
+  }
+  act('/api/transaction/category', { id: +el.dataset.id, category, remember: S.remember },
+    r => r.changed > 1 ? `Changed ${r.changed} transactions: this store, plus others I could now sort. I'll remember it.` : 'Category changed').catch(() => {});
+}
 async function act(path, body, okMsg) {
   busy(true);
   try { const r = await api(path, body); render(); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); return r; }
@@ -207,10 +237,61 @@ function setupHints() {
   return hints.length ? `<div class="card"><h2>Getting started</h2><ol class="steps">${hints.map(h => `<li>${h}</li>`).join('')}</ol></div>` : '';
 }
 
+// Which weeks or months the Summary page adds up.
+function rangeChoices(p) {
+  const cur = periodKey(today(), p);
+  if (p === 'week') return [['cur', 'This week'], ['last', 'Last week'], ['w4', 'Last 4 weeks'], ['w13', 'Last 13 weeks (3 months)']];
+  const [y, m] = cur.split('-').map(Number);
+  const ago = n => ymd(new Date(y, m - 1 - n, 1)).slice(0, 7);
+  const short = k => MONTHS[+k.slice(5) - 1];
+  const months = [...new Set(D.transactions.map(t => monthKey(t.date)))].filter(k => k < cur).sort().reverse().slice(0, 24);
+  return [['cur', 'This month'], ['last', 'Last month (' + periodLabel(ago(1), 'month') + ')'],
+    ['m3', `Last 3 months (${short(ago(3))} – ${short(ago(1))})`], ['m6', `Last 6 months (${short(ago(6))} – ${short(ago(1))})`],
+    ['ytd', `This year so far (${y})`]].concat(months.map(k => ['M:' + k, periodLabel(k, 'month')]));
+}
+function rangeKeys(p, r) {
+  const cur = periodKey(today(), p);
+  const back = n => lastPeriods(p, n + 1).slice(0, n); // the n periods before the current one
+  if (r === 'last') return back(1);
+  if (r === 'm3') return back(3);
+  if (r === 'm6') return back(6);
+  if (r === 'w4') return back(4);
+  if (r === 'w13') return back(13);
+  if (r === 'ytd') return lastPeriods('month', +cur.slice(5, 7));
+  if (r && r.startsWith('M:')) return [r.slice(2)];
+  return [cur];
+}
+// Adds up several weeks or months. Income counts what was received, or the expected pay for periods with none.
+function summaryOf(keys, p) {
+  const t = { received: 0, spent: 0, cc: 0, saved: 0, expected: 0, income: 0, byCat: {}, got: 0 };
+  for (const k of keys) {
+    const s = summary(k, p);
+    for (const f of ['received', 'spent', 'cc', 'saved', 'expected', 'income']) t[f] += s[f];
+    if (s.incomeSource === 'received') t.got++;
+    for (const [c, v] of Object.entries(s.byCat)) t.byCat[c] = (t.byCat[c] || 0) + v;
+  }
+  t.incomeSource = t.got === keys.length ? 'received' : t.got ? 'mixed' : 'expected';
+  t.left = t.income - t.spent - t.saved;
+  return t;
+}
+
 function viewDashboard() {
-  const p = S.period, k = periodKey(today(), p), s = summary(k, p), word = p === 'week' ? 'week' : 'month';
+  const p = S.period, word = p === 'week' ? 'week' : 'month';
+  const choices = rangeChoices(p);
+  if (!choices.some(([v]) => v === S.range)) S.range = 'cur';
+  const keys = rangeKeys(p, S.range), n = keys.length, isCur = S.range === 'cur';
+  const k = keys[keys.length - 1], s = summaryOf(keys, p);
+  const avg = v => n > 1 ? `about ${money(v / n, false)} a ${word}` : '';
+  const title = isCur ? `This ${word}: ${periodLabel(k, p, true)}`
+    : n === 1 ? periodLabel(k, p, true)
+    : `${periodLabel(keys[0], p, true)} – ${p === 'week' ? periodLabel(periodEnd(k, p), 'week') : periodLabel(k, p)}`;
+  const curEmpty = isCur && !D.transactions.some(t => periodKey(t.date, p) === k);
+  const prevHas = D.transactions.some(t => t.date < k);
   const warnings = [];
-  for (const c of D.categories) {
+  if (curEmpty && prevHas) warnings.push(['info', `Nothing recorded yet this ${word}. See an earlier one:
+    <button class="link" data-act="range" data-value="last">last ${word}</button> or
+    <button class="link" data-act="range" data-value="${p === 'week' ? 'w4' : 'm3'}">${p === 'week' ? 'the last 4 weeks' : 'the last 3 months'}</button>.`]);
+  for (const c of (isCur ? D.categories : [])) {
     for (const pp of ['week', 'month']) {
       const g = goalFor(c, pp); if (!g || c.kind !== 'expense') continue;
       if (c.goal_period !== pp) continue;
@@ -224,39 +305,51 @@ function viewDashboard() {
   const unc = D.transactions.filter(t => t.category === 'Uncategorized').length;
   if (unc) warnings.push(['info', `${unc} transaction(s) still need a category. <button class="link" data-act="showUncat">Sort them now</button>.`]);
   if (D.settings.gmail_last_error) warnings.push(['bad', `Gmail: ${esc(D.settings.gmail_last_error)}`]);
-  if (s.left < 0 && s.income > 0) warnings.push(['bad', `You have spent and saved ${money(-s.left)} more than your income this ${word}.`]);
+  if (s.left < 0 && s.income > 0) warnings.push(['bad', `You spent and saved ${money(-s.left)} more than your income ${isCur ? 'this ' + word : 'in this period'}.`]);
+  const cmap = catMap(), inRange = t => keys.includes(periodKey(t.date, p));
+  if (!s.saved && D.transactions.some(t => inRange(t) && (cmap[t.category] || {}).kind === 'ignore' && !t.is_credit))
+    warnings.push(['info', `<b>Saved</b> is $0. Transfers between your own accounts are ignored, so if some of them are you putting money into savings,
+      open <button class="link" data-act="showTransfers">those transfers</button> and change their category to <b>Savings</b> (tick “remember”).`]);
 
   const goalCats = D.categories.filter(c => c.kind === 'expense' && goalFor(c, p));
+  const goalN = c => goalFor(c, p) * n;
   const shares = Object.entries(s.byCat).filter(([, v]) => Math.abs(v) > 0.004).sort((a, b) => b[1] - a[1]);
+  const barMax = Math.max(1, s.saved, ...shares.map(x => x[1]));
+  const bar = (v, col) => `<span class="share" style="--sc:${col};width:${Math.min(100, Math.max(0, v / barMax * 100)).toFixed(1)}%"></span>`;
   const sav = savingsInfo();
   return `
-  <div class="row"><div><h1>This ${word}: ${periodLabel(k, p, true)}</h1>
-  <p class="lead">Everything you have earned, spent and saved so far this ${word}.</p></div>
-  ${seg('period', p, [['week', 'Weekly'], ['month', 'Monthly']])}</div>
+  <div class="row"><div><h1>${title}</h1>
+  <p class="lead">${isCur ? `Everything you have earned, spent and saved so far this ${word}.` : n > 1 ? `Totals for these ${n} ${word}s, with the average per ${word} underneath.` : `Everything you earned, spent and saved that ${word}.`}</p></div>
+  <div class="btns">${seg('period', p, [['week', 'Weekly'], ['month', 'Monthly']])}
+  <label class="rangepick"><span class="sr">Show</span><select data-change="range" aria-label="Which ${word}s to show">${choices.map(([v, l]) => `<option value="${esc(v)}" ${v === S.range ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div></div>
   ${setupHints()}${backupReminder()}
   ${warnings.map(([c, m]) => `<div class="alert ${c}">${m}</div>`).join('')}
   <div class="stats">
     <div class="stat"><div class="label">Income</div><div class="value in">${money(s.income)}</div>
-      <div class="sub">${s.incomeSource === 'received' ? `received (expected ${money(s.expected)})` : 'expected, from your pay setting'}</div></div>
-    <div class="stat"><div class="label">Total spent</div><div class="value">${money(s.spent)}</div><div class="sub">${s.income ? pct(s.spent / s.income * 100) + ' of income' : ''}</div></div>
+      <div class="sub">${s.incomeSource === 'received' ? `received (expected ${money(s.expected)})` : s.incomeSource === 'mixed' ? 'received, plus expected pay where none was found' : 'expected, from your pay setting'}${n > 1 ? '<br>' + avg(s.income) : ''}</div></div>
+    <div class="stat"><div class="label">Total spent</div><div class="value">${money(s.spent)}</div><div class="sub">${s.income ? pct(s.spent / s.income * 100) + ' of income' : ''}${n > 1 ? '<br>' + avg(s.spent) : ''}</div></div>
     <div class="stat"><div class="label">Credit card payments</div><div class="value">${money(s.cc)}</div><div class="sub">card purchases already count as spending</div></div>
-    <div class="stat"><div class="label">Saved</div><div class="value">${money(s.saved)}</div><div class="sub">${s.income ? pct(s.saved / s.income * 100) + ' of income' : ''}</div></div>
-    <div class="stat"><div class="label">Left over</div><div class="value ${s.left < 0 ? '' : 'in'}" style="${s.left < 0 ? 'color:var(--bad)' : ''}">${money(s.left)}</div><div class="sub">income − spent − saved</div></div>
+    <div class="stat"><div class="label">Saved</div><div class="value">${money(s.saved)}</div><div class="sub">${s.income ? pct(s.saved / s.income * 100) + ' of income' : ''}${n > 1 ? '<br>' + avg(s.saved) : ''}</div></div>
+    <div class="stat"><div class="label">Left over</div><div class="value ${s.left < 0 ? '' : 'in'}" style="${s.left < 0 ? 'color:var(--bad)' : ''}">${money(s.left)}</div><div class="sub">income − spent − saved${n > 1 ? '<br>' + avg(s.left) : ''}</div></div>
   </div>
   <div class="grid">
-    <div class="card"><h2>Goals this ${word}</h2>
-      ${goalCats.length ? goalCats.map(c => { const g = goalFor(c, p), v = s.byCat[c.name] || 0;
+    <div class="card"><h2>${isCur ? 'Goals this ' + word : n > 1 ? `Goals over ${n} ${word}s` : 'Goals that ' + word}</h2>
+      ${goalCats.length ? goalCats.map(c => { const g = goalN(c), v = s.byCat[c.name] || 0;
         return `<div class="goalrow"><div class="gname"><span>${esc(c.name)}</span><span class="amt">${money(v)} of ${money(g, false)}</span></div>${bar(v, g)}</div>`; }).join('')
         : `<p class="muted">No goals yet. Add them on <button class="link" data-tab="categories">Categories &amp; goals</button>.</p>`}
       ${goalCats.some(c => c.goal_period !== p) ? `<p class="muted small">Goals set for a different period are converted (1 month ≈ 4.33 weeks).</p>` : ''}
     </div>
     <div class="card"><h2>Where your income goes</h2>
       ${shares.length ? `<table><tr><th>Category</th><th class="num">Spent</th><th class="num">% of income</th></tr>
-        ${shares.map(([c, v]) => `<tr><td>${esc(c)}</td><td class="num">${money(v)}</td><td class="num">${s.income ? pct(v / s.income * 100) : '–'}</td></tr>`).join('')}
-        <tr><td>Savings</td><td class="num">${money(s.saved)}</td><td class="num">${s.income ? pct(s.saved / s.income * 100) : '–'}</td></tr>
+        ${shares.map(([c, v], i) => `<tr><td>${esc(c)}${bar(v, PALETTE[i % PALETTE.length])}</td><td class="num">${money(v)}</td><td class="num">${s.income ? pct(v / s.income * 100) : '–'}</td></tr>`).join('')}
+        <tr><td>Savings${bar(s.saved, 'var(--c-saved)')}</td><td class="num">${money(s.saved)}</td><td class="num">${s.income ? pct(s.saved / s.income * 100) : '–'}</td></tr>
         <tr class="total"><td>Left over</td><td class="num">${money(s.left)}</td><td class="num">${s.income ? pct(s.left / s.income * 100) : '–'}</td></tr></table>`
-        : '<p class="muted">No spending recorded this ' + word + ' yet.</p>'}
+        : `<p class="muted">No spending recorded ${isCur ? 'this ' + word + ' yet' : 'in this period'}.</p>`}
     </div>
+    ${n > 1 ? `<div class="card scroll"><h2>${word === 'week' ? 'Week' : 'Month'} by ${word}</h2><table><tr><th>${word === 'week' ? 'Week of' : 'Month'}</th><th class="num">Income</th><th class="num">Spent</th><th class="num">Saved</th><th class="num">Left over</th></tr>
+      ${keys.slice().reverse().map(kk => { const x = summary(kk, p); return `<tr><td><button class="link" data-act="range" data-value="${p === 'month' ? 'M:' + kk : 'cur'}" ${p === 'week' ? 'disabled' : ''}>${periodLabel(kk, p)}</button></td>
+        <td class="num in">${money(x.income)}</td><td class="num">${money(x.spent)}</td><td class="num">${money(x.saved)}</td><td class="num" style="${x.left < 0 ? 'color:var(--bad)' : ''}">${money(x.left)}</td></tr>`; }).join('')}
+      <tr class="total"><td>Total</td><td class="num in">${money(s.income)}</td><td class="num">${money(s.spent)}</td><td class="num">${money(s.saved)}</td><td class="num">${money(s.left)}</td></tr></table></div>` : ''}
     <div class="card"><h2>Savings</h2>
       ${sav.goal ? `<p><b>${money(sav.total)}</b> saved of your <b>${money(sav.goal)}</b> goal</p>${bar(sav.total, sav.goal).replace(/class="bar [a-z]*"/, 'class="bar"')}
         <p class="small muted">${sav.date ? 'Target date: ' + fmtDate(sav.date) : 'No target date set'}</p>`
@@ -312,7 +405,7 @@ function viewTransactions() {
   <div class="scroll"><table class="tx"><tr><th>Date</th><th>Description</th><th class="num">Amount</th><th>Category</th><th>From</th><th></th></tr>
   ${shown.map(t => `<tr><td class="d">${fmtDate(t.date)}</td><td class="desc">${esc(t.description)}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ''}</td>
     <td class="num amt ${t.is_credit ? 'in' : ''}">${t.is_credit ? '+' : ''}${money(t.amount)}</td>
-    <td class="c"><select data-change="setCat" data-id="${t.id}">${catOptions(t.category)}</select></td>
+    <td class="c"><select data-change="setCat" data-id="${t.id}">${catOptions(t.category)}<option value="__new">+ New category…</option></select></td>
     <td class="src">${t.source === 'email' ? `<span class="pill email">email${t.matched ? ' + statement' : ''}</span>` : t.source === 'manual' ? '<span class="pill manual">by hand</span>' : t.source === 'scan' ? `<span class="pill scan">scanned${t.matched ? ' + statement' : ''}</span>` : `<span class="pill">${esc(t.account || 'statement')}</span>`}</td>
     <td class="x"><button class="link" data-act="delTx" data-id="${t.id}" title="Delete">✕</button></td></tr>`).join('')}
   </table></div></div>`;
@@ -441,8 +534,15 @@ function viewGmail() {
 
 function viewCategories() {
   return `
-  <h1>Categories &amp; goals</h1><p class="lead">Each category has a type, an optional goal, and <b>keywords</b>. If a purchase description contains a keyword, it goes in that category. Categories higher in the list win. Your own fixes on the Transactions page always win over keywords.</p>
-  <div class="card"><table class="cats"><tr><th>Name</th><th>Type</th><th>Goal</th><th>Per</th><th>Keywords (comma separated)</th><th></th></tr>
+  <h1>Categories &amp; goals</h1><p class="lead">Each category has a type, an optional goal, and <b>keywords</b>. If a purchase description contains a keyword, it goes in that category. Categories higher in the list win. Your own fixes on the Transactions page always win over keywords. You can also make a new category right from a transaction: pick <b>+ New category…</b> in its list.</p>
+  <div class="card addcat"><h2>➕ Add a new category</h2><form class="inline" data-form="saveCat">
+    <label>Name<input name="name" required placeholder="e.g. Fishing"></label>
+    <label>Type<select name="kind">${Object.entries(KIND_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+    <label>Goal<input type="number" name="goal" min="0" step="1" placeholder="none"></label>
+    <label>Per<select name="goal_period"><option value="month">month</option><option value="week">week</option></select></label>
+    <label>Keywords<input name="keywords" placeholder="BASS PRO, CABELAS"></label>
+    <button class="btn">Add</button></form></div>
+  <div class="card"><h2>Your categories</h2><table class="cats"><tr><th>Name</th><th>Type</th><th>Goal</th><th>Per</th><th>Keywords (comma separated)</th><th></th></tr>
   ${D.categories.map((c, ci) => `<tr><td><form id="cat-${ci}" data-form="saveCat"><input type="hidden" name="old_name" value="${esc(c.name)}"></form>
     <input form="cat-${ci}" name="name" value="${esc(c.name)}" ${c.name === 'Uncategorized' ? 'readonly' : ''} aria-label="Name"></td>
     <td data-l="Type"><select form="cat-${ci}" name="kind" aria-label="Type">${Object.entries(KIND_LABEL).map(([k, l]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
@@ -453,13 +553,6 @@ function viewCategories() {
     ${c.name !== 'Uncategorized' ? `<button class="link" data-act="delCat" data-name="${esc(c.name)}" title="Delete">✕</button>` : ''}</td></tr>`).join('')}
   </table></div>
   <div class="grid">
-  <div class="card"><h2>Add a category</h2><form class="inline" data-form="saveCat">
-    <label>Name<input name="name" required placeholder="e.g. Fishing"></label>
-    <label>Type<select name="kind">${Object.entries(KIND_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-    <label>Goal<input type="number" name="goal" min="0" step="1" placeholder="none"></label>
-    <label>Per<select name="goal_period"><option value="month">month</option><option value="week">week</option></select></label>
-    <label>Keywords<input name="keywords" placeholder="BASS PRO, CABELAS"></label>
-    <button class="btn">Add</button></form></div>
   <div class="card"><h2>Re-sort with the new keywords</h2><p class="muted">After changing keywords, click this to re-sort all transactions you haven't fixed by hand.</p>
     <button class="btn secondary" data-act="recat">Re-sort transactions</button></div>
   <div class="card"><h2>What the types mean</h2><ul class="small">
@@ -590,7 +683,7 @@ function viewSettings() {
 }
 
 function showLogin(first) {
-  $('#tabs').hidden = true;
+  document.body.classList.add('locked');
   if (LOCAL) {
     $('#main').innerHTML = first ? `<div class="card login"><h1>Welcome to My Budget</h1>
     <p>Choose a password. Your budget will be saved <b>in this browser only</b>, locked with this password. Nothing is sent anywhere.</p>
@@ -625,8 +718,9 @@ function showLogin(first) {
 const VIEWS = { dashboard: viewDashboard, spending: viewSpending, transactions: viewTransactions, scan: viewScan, import: viewImport, gmail: viewGmail,
   categories: viewCategories, income: viewIncome, savings: viewSavings, settings: viewSettings };
 function render() {
-  $('#tabs').hidden = false;
+  document.body.classList.remove('locked', 'menu-open');
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
+  const on = $('#tabs button.active span'); $('#topTitle').textContent = on ? on.textContent : 'My Budget';
   const focused = document.activeElement && document.activeElement.name;
   $('#main').innerHTML = VIEWS[S.tab]();
   if (focused === 'txSearch') { const i = $('[name=txSearch]'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
@@ -634,7 +728,7 @@ function render() {
 
 // ---------- clicks, changes and forms ----------
 const ACTIONS = {
-  seg: el => { S[el.dataset.name] = el.dataset.value; render(); },
+  seg: el => { S[el.dataset.name] = el.dataset.value; if (el.dataset.name === 'period') S.range = 'cur'; render(); },
   delTx: el => ask('Delete this transaction?').then(y => y && act('/api/transaction/delete', { id: +el.dataset.id }, 'Deleted')),
   delCat: el => ask(`Delete “${el.dataset.name}”? Its transactions move to Uncategorized.`).then(y => y && act('/api/category/delete', { name: el.dataset.name }, 'Category deleted')),
   delIncome: el => ask('Remove this pay entry?', 'Remove').then(y => y && act('/api/income/delete', { id: +el.dataset.id }, 'Removed')),
@@ -644,6 +738,9 @@ const ACTIONS = {
     if (LOCAL) { Local.lock(); return showLogin(); }
     await api('/api/logout', {}).catch(() => {}); setToken(''); showLogin();
   },
+  menu: () => document.body.classList.toggle('menu-open'),
+  range: el => { S.range = el.dataset.value; render(); window.scrollTo(0, 0); },
+  showTransfers: () => { S.tab = 'transactions'; S.txCat = (D.categories.find(c => c.kind === 'ignore') || {}).name || ''; render(); },
   scanKind: el => { S.scan.kind = el.dataset.value; render(); },
   scanReset: () => { S.scan = null; render(); },
   backup: () => {
@@ -665,9 +762,9 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.change === 'remember') S.remember = el.checked;
+  if (el.dataset.change === 'range') { S.range = el.value; render(); }
   if (el.dataset.change === 'scanFile' && el.files && el.files[0]) runScan(el.files[0]);
-  if (el.dataset.change === 'setCat') act('/api/transaction/category', { id: +el.dataset.id, category: el.value, remember: S.remember },
-    r => r.changed > 1 ? `Changed ${r.changed} transactions from this store. I'll remember it.` : 'Category changed').catch(() => {});
+  if (el.dataset.change === 'setCat') setCat(el);
   if (el.closest('[data-form=filter]') && el.tagName === 'SELECT') { S[el.name] = el.value; render(); }
 });
 document.addEventListener('input', e => {

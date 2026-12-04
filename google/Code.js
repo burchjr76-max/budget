@@ -133,7 +133,7 @@ const NUMERIC = { id: 1, amount: 1, is_credit: 1, category_locked: 1, matched: 1
 const DEFAULT_CATEGORIES = [
   ['Groceries', 'expense', 'SOBEYS, LOBLAWS, SUPERSTORE, NO FRILLS, FOODLAND, COSTCO, SAVE ON FOODS, METRO, FOOD BASICS, ' +
     'FRESHCO, ZEHRS, IGA, WHOLE FOODS, SAFEWAY, BULK BARN'],
-  ['Eating Out', 'expense', 'TIM HORTONS, MCDONALD, STARBUCKS, SUBWAY, PIZZA, A&W, WENDY, BURGER KING, KFC, DOORDASH, ' +
+  ['Eating Out', 'expense', 'TIM HORTONS, MCDONALD, STARBUCKS, SUBWAY, PIZZA, PIZZERIA, A&W, WENDY, BURGER KING, KFC, DOORDASH, ' +
     'SKIPTHEDISHES, SKIP THE DISHES, UBER EATS, RESTAURANT, PUB, CAFE, DAIRY QUEEN, HARVEY, MARY BROWN, BOSTON PIZZA, SWISS CHALET'],
   ['Gas', 'expense', 'SHELL, ESSO, PETRO, IRVING, ULTRAMAR, HUSKY, PIONEER, CIRCLE K, MOBIL, CHEVRON, SUNOCO, FAS GAS, ON THE RUN'],
   ['Subscriptions', 'expense', 'NETFLIX, SPOTIFY, DISNEY, APPLE.COM, PRIME VIDEO, AMAZON PRIME, CRAVE, YOUTUBE, GOOGLE, ' +
@@ -252,22 +252,113 @@ function splitKeywords(text) {
 }
 const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\\-\/]/g, '\\$&');
 
+// Built-in store names, used after your own rules and keywords. Each entry lists the categories it
+// can go to, best first; the first one you have is used (so deleting a category just skips it).
+const BUILTIN = [
+  [['Groceries'], 'SOBEY, LOBLAW, SUPERSTORE, NO FRILLS, NOFRILLS, FOODLAND, COSTCO, SAVE ON FOODS, SAVE-ON, METRO, FOOD BASICS, ' +
+    'FRESHCO, ZEHRS, IGA, WHOLE FOODS, SAFEWAY, BULK BARN, GIANT TIGER, CO-OP, COOP, PROVIGO, MAXI, FORTINOS, VALU-MART, ' +
+    'YOUR INDEPENDENT, INDEPENDENT GROCER, WALMART SUPERCENTER, FARM BOY, T&T, LONGOS, SUPERMARKET, GROCERY, GROCERIES, ' +
+    'BUTCHER, MEAT, PRODUCE, FARMERS MARKET, BAKERY, SUPERSTORE, ATLANTIC SUPERSTORE, PETE\'S, LAWTON\'S FOOD, CAPE BRETON CO'],
+  [['Eating Out'], 'TIM HORTON, TIMHORTON, MCDONALD, MCDONALDS, STARBUCKS, SUBWAY, PIZZA, PIZZERIA, A&W, A & W, WENDY, BURGER, KFC, ' +
+    'DOORDASH, DOOR DASH, SKIPTHEDISHES, SKIP THE DISHES, UBER EATS, UBEREATS, UBER* EATS, RESTAURANT, PUB, CAFE, COFFEE, ' +
+    'DAIRY QUEEN, HARVEY, MARY BROWN, SWISS CHALET, POPEYES, DOMINO, PIZZA HUT, LITTLE CAESARS, GREEK, SUSHI, GRILL, ' +
+    'DINER, BISTRO, TAVERN, BAR & GRILL, KITCHEN, TACO, CHIPOTLE, FRESHII, BOOSTER JUICE, SECOND CUP, COWS, ' +
+    'MONTANA, KELSEY, EAST SIDE MARIO, BOSTON PIZZA, JACK ASTOR, CHUCK E, DONAIR, SHAWARMA, FISH & CHIPS, TAKEOUT, ' +
+    'FRIENDLY, BAKE, DUNKIN, COLD STONE, PANAGO, PIZZA DELIGHT, GREco, BEAVERTAILS, OSMOW, MUCHO BURRITO, BARBURRITO, ' +
+    'CHICKEN, WINGS, SMOKE\'S POUTINERIE, ICE CREAM, DESSERT, EATERY, DELI'],
+  [['Gas'], 'SHELL, ESSO, PETRO-CANADA, PETRO CANADA, PETROCAN, PETRO, IRVING, ULTRAMAR, HUSKY, PIONEER, CIRCLE K, MOBIL, ' +
+    'CHEVRON, SUNOCO, FAS GAS, ON THE RUN, CO-OP GAS, GAS BAR, GASBAR, FUEL, MACEWEN, WILSONS, WILSON\'S GAS, OLCO, ESSO, COUCHE-TARD, ' +
+    'NEEDS CONVENIENCE, GAS STATION, CANADIAN TIRE GAS, COSTCO GAS, COSTCO FUEL'],
+  [['Subscriptions'], 'NETFLIX, SPOTIFY, DISNEY, DISNEYPLUS, DISNEY PLUS, APPLE.COM, APPLE COM, ITUNES, PRIME VIDEO, AMAZON PRIME, AMZN PRIME, ' +
+    'PRIME MEMBER, CRAVE, YOUTUBE, GOOGLE, PATREON, XBOX, PLAYSTATION, PARAMOUNT, AUDIBLE, OPENAI, CHATGPT, ADOBE, ' +
+    'MICROSOFT, MSFT, ICLOUD, DROPBOX, STEAM, NINTENDO, TWITCH, SIRIUS, SIRIUSXM, HBO, DAZN, TSN, SPORTSNET, ' +
+    'SUBSCRIPTION, MEMBERSHIP, ONLYFANS, CLAUDE, ANTHROPIC, CANVA, DUOLINGO, CALM, HEADSPACE, PELOTON, GOODLIFE, GYM, ' +
+    'FITNESS, PLANET FITNESS, ANYTIME FITNESS'],
+  [['Boat/Motor Parts'], 'MARINE, BOAT, OUTBOARD, YAMAHA, MERCURY, EVINRUDE, BRP, MARINA, WEST MARINE, SEA-DOO, SEADOO, ' +
+    'SUZUKI MARINE, HONDA MARINE, PROPELLER, BOATHOUSE, BOATING, MARINE SUPPLY, NAUTICAL, HARBOUR, YACHT, OUTBOARDS, ' +
+    'POWERSPORTS, POWER SPORTS, SMALL ENGINE, MOTORSPORTS'],
+  [['Bills & Utilities'], 'BELL, ROGERS, TELUS, FIDO, KOODO, VIRGIN, FREEDOM MOBILE, HYDRO, NS POWER, NOVA SCOTIA POWER, ' +
+    'NB POWER, ENBRIDGE, HERITAGE GAS, INSURANCE, INS, EASTLINK, SHAW, COGECO, PUBLIC MOBILE, CHATR, LUCKY MOBILE, ' +
+    'MUNICIPALITY, MUNICIPAL, PROPERTY TAX, WATER, HRM, HALIFAX WATER, RENT, MORTGAGE, CONDO, INTACT, AVIVA, ' +
+    'DESJARDINS, WAWANESA, PORTAGE, BELAIR, ECONOMICAL, TD INSURANCE, COOPERATORS, CO-OPERATORS, SECURITY NATIONAL, ' +
+    'BILL PAYMENT, BILL PMT, UTILITY, UTILITIES, STARLINK, SASKTEL, VIDEOTRON, ACCESS NOVA SCOTIA, SERVICE NOVA SCOTIA'],
+  [['Bank Fees', 'Bills & Utilities', 'Other'], 'MONTHLY ACCOUNT FEE, ACCOUNT FEE, MONTHLY FEE, SERVICE CHARGE, SERV CHG, ' +
+    'OVERDRAFT, OD INT, OD FEE, NSF, INTEREST CHARGE, PURCHASE INTEREST, ANNUAL FEE, CASH ADVANCE FEE, FOREIGN TRANSACTION, ' +
+    'ATM FEE, NETWORK FEE, INTERAC FEE, ETRANSFER FEE, E-TFR FEE, TD FEE, PLAN FEE'],
+  [['Health', 'Pharmacy', 'Shopping'], 'SHOPPERS DRUG, SHOPPERS, LAWTONS, LAWTON\'S, GUARDIAN, REXALL, JEAN COUTU, PHARMASAVE, ' +
+    'PHARMACY, PHARMACIE, DRUG MART, DRUGSTORE, MEDICAL, CLINIC, DENTAL, DENTIST, OPTOMETR*, OPTICAL, PHYSIO*, CHIRO*, MASSAGE, ' +
+    'HOSPITAL, VET, VETERINARY'],
+  [['Car', 'Vehicle', 'Auto', 'Other'], 'AUTO PARTS, NAPA, PART SOURCE, PARTSOURCE, LORDCO, KAL TIRE, OK TIRE, MR LUBE, MIDAS, ' +
+    'JIFFY LUBE, SPEEDY, CAR WASH, AUTOMOTIVE, AUTO SERVICE, TIRE SHOP, PARKING, IMPARK, PRECISE PARKLINK, HONK, ' +
+    'REGISTRY OF MOTOR, ACCESS NS, TOLL, MACDONALD BRIDGE, HALIFAX HARBOUR BRIDGE, COBEQUID PASS'],
+  [['Shopping'], 'AMAZON, AMZN, AMZ, WALMART, WAL-MART, CANADIAN TIRE, DOLLARAMA, DOLLAR TREE, HOME DEPOT, RONA, KENT, ' +
+    'PRINCESS AUTO, BEST BUY, WINNERS, MARKS, MARK\'S, HOMESENSE, HOME HARDWARE, LOWE\'S, LOWES, IKEA, STAPLES, ' +
+    'SPORT CHEK, SPORTCHEK, CABELA, BASS PRO, SAIL, TOYS, INDIGO, CHAPTERS, EBAY, ETSY, TEMU, SHEIN, ALIEXPRESS, ' +
+    'PAYPAL, SHOPIFY, H&M, OLD NAVY, GAP, AMERICAN EAGLE, AEROPOSTALE, BOOTLEGGER, SPORTING LIFE, LULULEMON, ' +
+    'FOOT LOCKER, SPORT, HARDWARE, LIQUIDATION, THE BAY, HUDSON, COSTCO WHOLESALE, MICHAELS, BED BATH, STRUCTUBE, ' +
+    'LEON, BRICK, VISIONS, LONDON DRUGS, SEARS, GIANT TIGER, PET VALU, PETSMART, PETLAND, BMR, CASTLE, TSC, ' +
+    'APPLE STORE, SAMSUNG, THE SOURCE, EB GAMES, GAMESTOP'],
+  [['Alcohol & Cannabis', 'Alcohol', 'Other'], 'NSLC, LCBO, SAQ, ANBL, NLC, BEER STORE, LIQUOR, WINE, BREWERY, ' +
+    'BREWING, DISTILLERY, CANNABIS, SQDC, OCS'],
+  [['Entertainment', 'Fun', 'Other'], 'CINEPLEX, LANDMARK CINEMA, THEATRE, THEATER, TICKETMASTER, ' +
+    'BOWLING, GOLF, ARCADE, MUSEUM, CONCERT, EVENTBRITE, LOTO, LOTTERY, LOTTO, CASINO'],
+  [['Travel', 'Other'], 'AIR CANADA, WESTJET, PORTER, FLAIR, AIRBNB, HOTEL, MOTEL, INN, EXPEDIA, BOOKING.COM, VIA RAIL, ' +
+    'MARINE ATLANTIC, BAY FERRIES, NORTHUMBERLAND FERR*, MARITIME BUS, AIRPORT'],
+  [['Transportation', 'Car', 'Other'], 'UBER TRIP, UBER *TRIP, LYFT, TAXI, CAB, HALIFAX TRANSIT, TRANSIT, PRESTO, BUS'],
+  [['Credit Card Payment'], 'TD VISA, VISA PAYMENT, PAYMENT - THANK YOU, PAYMENT THANK YOU, PAYMENT RECEIVED, MASTERCARD, ' +
+    'MASTERCARD PAYMENT, MC PAYMENT, AMEX, AMERICAN EXPRESS, CAPITAL ONE, CIBC VISA, RBC VISA, SCOTIA VISA, BMO MASTERCARD, ' +
+    'TD VISA PREAUTH, VISA PREAUTH, CREDIT CARD PAYMENT, CC PAYMENT, ROGERS BANK, TRIANGLE MASTERCARD, PC FINANCIAL MC'],
+  [['Savings'], 'TFSA, RRSP, FHSA, SAVINGS, SAVING, INVESTMENT, WEALTHSIMPLE, QUESTRADE, EQ BANK, TANGERINE SAV, ' +
+    'KOHO SAVE, DIRECT INVESTING, MUTUAL FUND'],
+  [['Transfers'], 'TFR-TO, TFR-FR, TFR TO, TFR FR, TRANSFER TO, TRANSFER FROM, E-TRANSFER, E-TFR, ETRANSFER, ETFR, ' +
+    'INTERAC E-TRF, INTERAC ETRNSFR, SEND E-TFR, E-TRANSFER SENT, CANCEL E-TFR, INTERNET TRANSFER, ONLINE TRANSFER, ' +
+    'WWW TRF, MOBILE TRF'],
+  [['Cash', 'Other'], 'ATM W/D, ATM WITHDRAWAL, ATM WD, CASH WITHDRAWAL, WITHDRAWAL, ABM, CASH ADVANCE, GC ATM'],
+  [['Income'], 'PAY, PAYROLL, PAY DEP, DIRECT DEP, DIRECT DEPOSIT, SALARY, CANADA GST, GST CREDIT, GST/HST, CCB, ' +
+    'CANADA CHILD, CANADA FED, CANADA PRO, CANADA RIT, EI CANADA, EMPLOYMENT INS, TAX REFUND, CPP, OAS, ' +
+    'QUICKBOOKS PAYROLL, INTUIT PAYROLL, INTUIT CANADA, QBO PAYROLL, EMPLOYER'],
+];
+
+// Bank prefixes that hide the store's name, e.g. 'SQ *JOES CAFE' or 'VISA DEBIT PUR 123 JOES CAFE'.
+const PREFIX_RE = /^(?:(?:VISA DEBIT(?: PUR(?:CHASE)?| RETAIL PURCHASE)?|INTERAC (?:PURCHASE|RETAIL PURCHASE)|DEBIT PURCHASE|PURCHASE|POS(?: PURCHASE)?|OPOS|FPOS|IDP PURCHASE|PRE-?AUTH(?:ORIZED)?(?: DEBIT| PAYMENT)?|PAP|SQ ?\*|TST ?\*|TST-|SP ?\*|PP ?\*|PAYPAL ?\*|DD ?\*|CKE ?\*|ZTL ?\*|WPY ?\*|GOOGLE ?\*|IC ?\*|APPLE PAY|\d{3,}|#|\*|-)\s*)+/;
+function cleanDesc(desc) {
+  return String(desc || '').toUpperCase().replace(/\s+/g, ' ').trim().replace(PREFIX_RE, '').trim();
+}
+// A keyword must be a whole word (MOBIL doesn't match MOBILE) but may end in S or 'S (MCDONALD matches MCDONALDS).
+// A keyword ending in * matches the start of a word (CHIRO* matches CHIROPRACTOR).
+const kwRe = kw => /\*$/.test(kw) ? new RegExp('(?:^|[^A-Z0-9])' + escapeRe(kw.slice(0, -1)))
+  : new RegExp('(?:^|[^A-Z0-9])' + escapeRe(kw) + "(?:'?S)?(?![A-Z0-9])");
+
 function categorizer(db) {
   const cats = table(db, 'Categories').slice().sort((a, b) => a.sort - b.sort || (a.name < b.name ? -1 : 1));
-  const names = new Set(cats.map(c => c.name));
+  const names = new Set(cats.map(c => c.name)), kinds = {};
+  cats.forEach(c => (kinds[c.name] = c.kind));
   const rules = {};
-  for (const r of table(db, 'Rules')) rules[r.merchant_key] = r.category;
-  const compiled = cats.map(c => ({ name: c.name, kind: c.kind, res: splitKeywords(c.keywords).map(kw =>
-    // Short keywords (like PAY or KFC) must be a whole word, so PAY doesn't match PAYPAL.
-    new RegExp('(?:^|[^A-Z0-9])' + escapeRe(kw) + (kw.length <= 3 ? '(?![A-Z0-9])' : ''))) }));
+  for (const r of table(db, 'Rules')) if (names.has(r.category)) rules[r.merchant_key] = r.category;
+  // Your own choices, even without "remember": the most recent category you picked for each store.
+  const picked = {};
+  for (const t of table(db, 'Transactions'))
+    if (t.category_locked && names.has(t.category) && t.category !== 'Uncategorized') picked[merchantKey(cleanDesc(t.description))] = t.category;
+  // Learned stores matched loosely: 'JOES CAFE HALIFAX' also matches 'JOES CAFE DARTMOUTH'.
+  const loose = {};
+  const GENERIC = /^(?:SEND|E|TFR|ETFR|TRANSFER|INTERAC|PAYMENT|PMT|BILL|ATM|ABM|DEBIT|CREDIT|TO|FROM|THE|ONLINE|INTERNET|MOBILE|WWW|CANCEL|DEPOSIT|WITHDRAWAL|FEE|MONTHLY|SERVICE|CHARGE|PREAUTH|PAY|PAYROLL|CANADA|TD|VISA)$/;
+  const addLoose = (key, cat) => { if (key.split(' ').slice(0, 2).some(x => x.length <= 1 || GENERIC.test(x))) return;
+    const w = key.split(' '); if (w[0] && (w.length > 1 ? (w[0] + ' ' + w[1]) : w[0]).length >= 5) loose[w.length > 1 ? w[0] + ' ' + w[1] : w[0]] = cat; };
+  Object.entries(picked).forEach(([k, c]) => addLoose(k, c));
+  Object.entries(rules).forEach(([k, c]) => { addLoose(k, c); addLoose(merchantKey(cleanDesc(k)), c); });
+  const compiled = cats.map(c => ({ name: c.name, kind: c.kind, res: splitKeywords(c.keywords).map(kwRe) }));
+  const builtin = BUILTIN.map(([choices, kws]) => ({ name: choices.find(n => names.has(n)), res: splitKeywords(kws).map(kwRe) }))
+    .filter(b => b.name);
+  const okFor = (name, isCredit) => !(kinds[name] === 'income' && !isCredit); // a paycheque is always money coming in
   return function (desc, isCredit) {
-    const r = rules[merchantKey(desc)];
-    if (r && names.has(r)) return r;
-    const text = ' ' + String(desc || '').toUpperCase().replace(/\s+/g, ' ');
-    for (const c of compiled) {
-      if (c.kind === 'income' && !isCredit) continue; // a paycheque is always money coming in
-      if (c.res.some(re => re.test(text))) return c.name;
-    }
+    const clean = cleanDesc(desc), ck = merchantKey(clean);
+    for (const k of [merchantKey(desc), ck]) if (rules[k]) return rules[k];
+    if (picked[ck] && okFor(picked[ck], isCredit)) return picked[ck];
+    const w = ck.split(' ');
+    for (const k of [w[0] + ' ' + w[1], w[0]]) if (loose[k] && okFor(loose[k], isCredit)) return loose[k];
+    const text = ' ' + String(desc || '').toUpperCase().replace(/\s+/g, ' ') + ' ' + clean;
+    for (const c of compiled) if (okFor(c.name, isCredit) && c.res.some(re => re.test(text))) return c.name;
+    for (const b of builtin) if (okFor(b.name, isCredit) && b.res.some(re => re.test(text))) return b.name;
     return 'Uncategorized';
   };
 }
@@ -604,6 +695,11 @@ const ACTIONS = {
       db.dirty.Rules = true;
       for (const t of tx) if (t.id !== id && merchantKey(t.description) === key) { t.category = cat; t.category_locked = 0; changed++; }
     }
+    // What you just picked can help with other unsorted ones from the same store.
+    const sorter = categorizer(db);
+    for (const t of tx) if (!t.category_locked && t.category === 'Uncategorized') {
+      const c = sorter(t.description, t.is_credit); if (c !== 'Uncategorized') { t.category = c; changed++; }
+    }
     db.dirty.Transactions = true;
     return { changed: changed };
   },
@@ -614,10 +710,10 @@ const ACTIONS = {
     return { ok: true };
   },
 
-  '/api/recategorize'(db) {
+  '/api/recategorize'(db, b) {
     const cat = categorizer(db); let n = 0;
     for (const t of table(db, 'Transactions')) {
-      if (t.category_locked) continue;
+      if (t.category_locked || (b && b.only_uncategorized && t.category !== 'Uncategorized')) continue;
       const c = cat(t.description, t.is_credit);
       if (c !== t.category) { t.category = c; n++; }
     }
