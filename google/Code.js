@@ -371,9 +371,9 @@ function importCsv(db, b) {
     const key = sha1(base + '|' + seen[base]);
     if (keys.has(key)) { dupes++; continue; }
     keys.add(key);
-    // Was this purchase already logged from an email alert? Then link them instead of double counting.
+    // Was this already logged from an email alert or a scanned receipt? Then link them instead of double counting.
     const lo = addDaysStr(d, -6), hi = addDaysStr(d, 1);
-    const cand = tx.filter(t => t.source === 'email' && !t.matched && t.is_credit === credit &&
+    const cand = tx.filter(t => (t.source === 'email' || t.source === 'scan') && !t.matched && t.is_credit === credit &&
       Math.abs(t.amount - amount) < 0.005 && t.date >= lo && t.date <= hi)
       .sort((a, x) => Math.abs(dayDiff(a.date, d)) - Math.abs(dayDiff(x.date, d)))[0];
     if (cand) {
@@ -583,7 +583,7 @@ const ACTIONS = {
     const cat = String(b.category || '').trim() || categorizer(db)(desc, credit);
     if (!catExists(db, cat)) throw UserError('Unknown category');
     table(db, 'Transactions').push({ id: nextId(db, 'Transactions'), date: validDate(b.date), description: desc, amount: amount,
-      is_credit: credit, category: cat, category_locked: b.category ? 1 : 0, source: 'manual',
+      is_credit: credit, category: cat, category_locked: b.category ? 1 : 0, source: b.source === 'scan' ? 'scan' : 'manual',
       account: String(b.account || 'Manual').slice(0, 60), import_key: '', email_id: '', matched: 0,
       note: String(b.note || '').slice(0, 200), created_at: nowStr(db) });
     db.dirty.Transactions = true;

@@ -66,7 +66,7 @@ self.Utilities = {
   getUuid: () => crypto.randomUUID(),
 };
 
-importScripts('google/Code.js?v=2');
+importScripts('google/Code.js?v=3');
 
 const CHANGES = new Set(['/api/data', '/api/gmail/test']);
 self.onmessage = e => {

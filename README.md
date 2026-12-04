@@ -24,7 +24,12 @@ This GitHub page holds **only the app's code**, never your money data.
    3. **Transactions:** fix categories.
    4. **Categories & goals**
    5. **Savings**
-3. **Back up often:** go to **Settings → Download a backup**. The app reminds you after 2 weeks.
+3. **Scan** receipts and pay stubs:
+   - Open the **Scan** tab and take a photo, or choose a photo or PDF.
+   - The app reads it on your device and fills in the numbers. You check them and save.
+   - QuickBooks Workforce pay stubs read best as downloaded PDFs.
+   - If the same purchase or paycheque later appears in a TD statement you import, the two are matched, so it isn't counted twice.
+4. **Back up often:** go to **Settings → Download a backup**. The app reminds you after 2 weeks.
 
 **Important:**
 - If you clear your browser's history or website data, the budget saved in that browser is deleted. Keep a recent backup.
@@ -141,5 +146,6 @@ Open the **My Budget** Google Sheet and choose **File → Download → Microsoft
 |---|---|
 | `index.html`, `app.js`, `style.css` | The website's screens |
 | `config.js` | Empty means "no Google". With Google, it holds your script's address. |
+| `scan.js`, `vendor/` | Reads photos and PDFs on your device ([Tesseract](https://github.com/naptha/tesseract.js) and [PDF.js](https://mozilla.github.io/pdf.js/), both free and open source) |
 | `local.js`, `local-worker.js` | Keep your budget in the browser (no Google), encrypted with your password |
 | `google/Code.js`, `google/appsscript.json` | The budget's logic. The browser uses it without Google; with Google, it runs in your Google account |

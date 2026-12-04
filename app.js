@@ -313,9 +313,51 @@ function viewTransactions() {
   ${shown.map(t => `<tr><td class="d">${fmtDate(t.date)}</td><td class="desc">${esc(t.description)}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ''}</td>
     <td class="num amt ${t.is_credit ? 'in' : ''}">${t.is_credit ? '+' : ''}${money(t.amount)}</td>
     <td class="c"><select data-change="setCat" data-id="${t.id}">${catOptions(t.category)}</select></td>
-    <td class="src">${t.source === 'email' ? `<span class="pill email">email${t.matched ? ' + statement' : ''}</span>` : t.source === 'manual' ? '<span class="pill manual">by hand</span>' : `<span class="pill">${esc(t.account || 'statement')}</span>`}</td>
+    <td class="src">${t.source === 'email' ? `<span class="pill email">email${t.matched ? ' + statement' : ''}</span>` : t.source === 'manual' ? '<span class="pill manual">by hand</span>' : t.source === 'scan' ? `<span class="pill scan">scanned${t.matched ? ' + statement' : ''}</span>` : `<span class="pill">${esc(t.account || 'statement')}</span>`}</td>
     <td class="x"><button class="link" data-act="delTx" data-id="${t.id}" title="Delete">✕</button></td></tr>`).join('')}
   </table></div></div>`;
+}
+
+function viewScan() {
+  const sc = S.scan || { status: 'idle' };
+  const pick = `<div class="btns">
+      <label class="btn filebtn">Take a photo<input type="file" accept="image/*" capture="environment" data-change="scanFile" class="hiddenfile"></label>
+      <label class="btn secondary filebtn">Choose a photo or PDF<input type="file" accept="image/*,application/pdf,.pdf" data-change="scanFile" class="hiddenfile"></label></div>`;
+  let body = '';
+  if (sc.status === 'reading') body = `<div class="card"><h2>Reading ${esc(sc.fileName)}…</h2>
+      <p id="scanMsg" class="muted">${esc(sc.msg || 'Starting…')}</p><div class="bar"><span id="scanBar" style="width:${Math.round((sc.progress || 0) * 100)}%"></span></div></div>`;
+  else if (sc.status === 'error') body = `<div class="alert bad">${esc(sc.error)}</div>`;
+  else if (sc.status === 'saved') body = `<div class="alert good">${esc(sc.saved)} <button class="link" data-tab="transactions">See your transactions →</button></div>`;
+  else if (sc.status === 'done') {
+    const r = sc.receipt, p = sc.paystub, inc = payOn(today()).entry;
+    const kindSwitch = `<div class="row"><p class="muted" style="margin:0">I think this is a <b>${sc.kind === 'paystub' ? 'pay stub' : 'receipt'}</b>. Wrong? Switch it:</p>
+      <span class="seg"><button data-act="scanKind" data-value="receipt" class="${sc.kind === 'receipt' ? 'on' : ''}">Receipt</button><button data-act="scanKind" data-value="paystub" class="${sc.kind === 'paystub' ? 'on' : ''}">Pay stub</button></span></div>`;
+    const form = sc.kind === 'receipt' ? `<form data-form="scanReceipt">
+      <p><label>Store<input name="description" value="${esc(r.store)}" placeholder="Store name" required></label></p>
+      <div class="two"><p><label>Date<input type="date" name="date" value="${esc(r.date)}" required></label></p>
+      <p><label>Total<input type="number" name="amount" step="0.01" min="0.01" value="${r.total == null ? '' : r.total.toFixed(2)}" required></label></p></div>
+      <p><label>Category<select name="category">${catOptions('', true)}</select></label></p>
+      <p><label>Note (optional)<input name="note"></label></p>
+      <div class="btns"><button class="btn">Save purchase</button><button type="button" class="btn secondary" data-act="scanReset">Cancel</button></div></form>`
+      : `<form data-form="scanPay">
+      <div class="two"><p><label>Pay date<input type="date" name="date" value="${esc(p.date)}" required></label></p>
+      <p><label>Net pay (take-home)<input type="number" name="amount" step="0.01" min="0.01" value="${p.net == null ? '' : p.net.toFixed(2)}" required></label></p></div>
+      <p><label>Employer<input name="employer" value="${esc(p.employer)}" placeholder="optional"></label></p>
+      <p><label>How often you're paid<select name="frequency"><option value="">Not sure</option>${Object.entries(FREQ_LABEL).map(([k, l]) => `<option value="${k}" ${p.frequency === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></p>
+      <p><label class="check"><input type="checkbox" name="logIncome" checked> Add this paycheque to my income</label></p>
+      <p><label class="check"><input type="checkbox" name="setPay" ${!inc || (p.net && Math.abs(inc.amount - p.net) > 0.5) ? 'checked' : ''}> Use this as my regular pay from this date${inc ? ` (now ${money(inc.amount)} ${FREQ_LABEL[inc.frequency]})` : ''}</label></p>
+      <div class="btns"><button class="btn">Save pay stub</button><button type="button" class="btn secondary" data-act="scanReset">Cancel</button></div></form>`;
+    body = `<div class="card"><h2>Check the numbers, then save</h2>${kindSwitch}
+      ${(sc.kind === 'receipt' ? r.total == null : p.net == null) ? `<div class="alert warn">I couldn't find the ${sc.kind === 'receipt' ? 'total' : 'net pay'}. Please type it in. A sharper, brighter photo helps.</div>` : ''}
+      ${form}
+      <details><summary class="small">Show the text I read</summary><pre class="ocr">${esc(sc.text)}</pre></details></div>`;
+  }
+  return `
+  <h1>Scan a receipt or pay stub</h1><p class="lead">Take a photo or pick a PDF. It's read <b>on this device</b> and never uploaded. You check the numbers before anything is saved.</p>
+  ${sc.status === 'reading' ? '' : `<div class="card">${pick}
+    <p class="small muted">For best results: lay it flat, use good light, and fill the screen with it. QuickBooks Workforce pay stubs work best as PDF files (download the stub, then choose it here).</p></div>`}
+  ${body}
+  <div class="card"><h2>When the same purchase shows up on your statement</h2><p class="small muted">If you import a TD statement later, scanned items are matched with the statement line (same amount, within a few days), so nothing is counted twice.</p></div>`;
 }
 
 function viewImport() {
@@ -566,7 +608,7 @@ function showLogin(first) {
   const f = $('#main input'); if (f) f.focus();
 }
 
-const VIEWS = { dashboard: viewDashboard, spending: viewSpending, transactions: viewTransactions, import: viewImport, gmail: viewGmail,
+const VIEWS = { dashboard: viewDashboard, spending: viewSpending, transactions: viewTransactions, scan: viewScan, import: viewImport, gmail: viewGmail,
   categories: viewCategories, income: viewIncome, savings: viewSavings, settings: viewSettings };
 function render() {
   $('#tabs').hidden = false;
@@ -588,6 +630,8 @@ const ACTIONS = {
     if (LOCAL) { Local.lock(); return showLogin(); }
     await api('/api/logout', {}).catch(() => {}); setToken(''); showLogin();
   },
+  scanKind: el => { S.scan.kind = el.dataset.value; render(); },
+  scanReset: () => { S.scan = null; render(); },
   backup: () => {
     const blob = new Blob([Local.backupText()], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
@@ -607,6 +651,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.change === 'remember') S.remember = el.checked;
+  if (el.dataset.change === 'scanFile' && el.files && el.files[0]) runScan(el.files[0]);
   if (el.dataset.change === 'setCat') act('/api/transaction/category', { id: +el.dataset.id, category: el.value, remember: S.remember },
     r => r.changed > 1 ? `Changed ${r.changed} transactions from this store. I'll remember it.` : 'Category changed').catch(() => {});
   if (el.closest('[data-form=filter]') && el.tagName === 'SELECT') { S[el.name] = el.value; render(); }
@@ -614,6 +659,23 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => {
   if (e.target.name === 'txSearch') { S.txSearch = e.target.value; render(); }
 });
+async function runScan(file) {
+  S.scan = { status: 'reading', fileName: file.name || 'photo', progress: 0 };
+  render();
+  const progress = (msg, frac) => {
+    S.scan.msg = msg; S.scan.progress = frac || 0;
+    const m = $('#scanMsg'), b = $('#scanBar');
+    if (m) m.textContent = msg; if (b) b.style.width = Math.round((frac || 0) * 100) + '%';
+  };
+  try {
+    const text = await Scan.readFile(file, progress);
+    if (!text.trim()) throw new Error("I couldn't find any text in that. Try a sharper, brighter photo.");
+    S.scan = { status: 'done', text, kind: Scan.guessKind(text), receipt: Scan.parseReceipt(text, today()), paystub: Scan.parsePayStub(text, today()) };
+  } catch (e) {
+    S.scan = { status: 'error', error: e.message || String(e) };
+  }
+  if (S.tab === 'scan') render();
+}
 const readFile = f => new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = bad; r.readAsText(f); });
 
 const FORMS = {
@@ -671,13 +733,31 @@ const FORMS = {
       toast(`Done: ${r.transactions} transactions moved to your Google Sheet.`);
     } catch (e) { toast(e.message, true); } finally { busy(false); }
   },
+  async scanReceipt(f) {
+    await act('/api/transaction/add', { date: f.date, description: f.description, amount: f.amount, is_credit: 0, category: f.category,
+      note: f.note, source: 'scan', account: 'Scanned receipt' });
+    S.scan = { status: 'saved', saved: `Saved ${money(+f.amount)} at ${f.description}.` }; render();
+  },
+  async scanPay(f) {
+    if (!f.logIncome && !f.setPay) return toast('Tick at least one of the two boxes.', true);
+    if (f.setPay && !f.frequency) return toast("Pick how often you're paid, so I can work out your weekly and monthly pay.", true);
+    const incomeCat = (D.categories.find(c => c.kind === 'income') || { name: 'Income' }).name;
+    const done = [];
+    if (f.logIncome) {
+      await act('/api/transaction/add', { date: f.date, description: f.employer ? 'PAY - ' + f.employer.toUpperCase() : 'PAYCHEQUE', amount: f.amount,
+        is_credit: 1, category: incomeCat, source: 'scan', account: 'Scanned pay stub' });
+      done.push('added the paycheque to your income');
+    }
+    if (f.setPay) { await act('/api/income/add', { amount: f.amount, frequency: f.frequency, effective_date: f.date }); done.push('updated your regular pay'); }
+    S.scan = { status: 'saved', saved: `Saved: ${money(+f.amount)} pay stub. I ${done.join(' and ')}.` }; render();
+  },
   addTx: f => act('/api/transaction/add', f, 'Added'),
   async importCsv(f, form) {
     const files = form.querySelector('[name=files]').files, out = [];
     busy(true);
     for (const file of files) {
       try { const r = await api('/api/import_csv', { account: f.account, text: await readFile(file) });
-        out.push(`<div class="alert good"><b>${esc(file.name)}</b>: ${r.added} new, ${r.merged} matched to email alerts, ${r.duplicates} already here.</div>`); }
+        out.push(`<div class="alert good"><b>${esc(file.name)}</b>: ${r.added} new, ${r.merged} matched to things you already logged, ${r.duplicates} already here.</div>`); }
       catch (e) { out.push(`<div class="alert bad"><b>${esc(file.name)}</b>: ${esc(e.message)}</div>`); }
     }
     busy(false); render(); $('#importResult').innerHTML = out.join('') + (out.length ? `<p><button class="link" data-tab="transactions">See your transactions →</button></p>` : '');
