@@ -638,7 +638,8 @@ function num(v, name, allowNone) {
   if ((v === null || v === undefined || v === '') && allowNone) return null;
   const n = Number(String(v).replace(/[$,]/g, ''));
   if (String(v).trim() === '' || !isFinite(n)) throw UserError(name + ' must be a number');
-  return n;
+  if (Math.abs(n) >= 1e8) throw UserError(name + ' looks too big. Please check it.');
+  return Math.round(n * 100) / 100;
 }
 function validDate(v, name) {
   const s = String(v || '');
@@ -724,15 +725,20 @@ const ACTIONS = {
   '/api/category/save'(db, b) {
     const name = String(b.name || '').trim().slice(0, 40), old = String(b.old_name || '').trim();
     if (!name) throw UserError('Category needs a name');
+    if (/^__/.test(name)) throw UserError("A category name can't start with __");
+    const same = x => x.toLowerCase() === name.toLowerCase();
+    // Adding (not editing) a category that already exists would wipe its keywords and goal.
+    if (!old && table(db, 'Categories').some(c => same(c.name))) throw UserError('There is already a category called ' + table(db, 'Categories').find(c => same(c.name)).name);
     const kind = b.kind || 'expense';
     if (KINDS.indexOf(kind) < 0) throw UserError('Unknown category type');
     const period = b.goal_period === 'week' ? 'week' : 'month';
     const goal = num(b.goal, 'Goal', true);
+    if (goal !== null && goal < 0) throw UserError("A goal can't be below zero");
     const kws = splitKeywords(b.keywords).join(', ');
     const cats = table(db, 'Categories');
     if (old && old !== name) {
       if (old === 'Uncategorized') throw UserError("'Uncategorized' can't be renamed");
-      if (catExists(db, name)) throw UserError('There is already a category called ' + name);
+      if (table(db, 'Categories').some(c => c.name !== old && same(c.name))) throw UserError('There is already a category called ' + name);
       cats.filter(c => c.name === old).forEach(c => (c.name = name));
       table(db, 'Transactions').filter(t => t.category === old).forEach(t => (t.category = name));
       table(db, 'Rules').filter(r => r.category === old).forEach(r => (r.category = name));

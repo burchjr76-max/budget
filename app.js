@@ -90,6 +90,7 @@ async function setCat(el) {
     const name = (prompt('Name for the new category (for example: Fishing, Pets, Kids):') || '').trim();
     if (!name) { render(); return; }
     const found = D.categories.find(c => c.name.toLowerCase() === name.toLowerCase());
+    if (/^__/.test(name)) { toast("A category name can't start with __", true); render(); return; }
     if (found) category = found.name;
     else {
       const tx = D.transactions.find(t => t.id === +el.dataset.id);
@@ -907,7 +908,9 @@ document.addEventListener('submit', e => {
     if (!el.name || el.type === 'file') continue;
     data[el.name] = el.type === 'checkbox' ? el.checked : el.value;
   }
-  Promise.resolve(FORMS[name](data, form)).catch(() => {});
+  if (form.dataset.sending) return; // a double-click or double-tap sends it only once
+  form.dataset.sending = '1';
+  Promise.resolve(FORMS[name](data, form)).catch(() => {}).finally(() => { delete form.dataset.sending; });
 });
 
 async function start() {
