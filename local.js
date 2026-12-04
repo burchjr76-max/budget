@@ -33,7 +33,7 @@ const Local = (() => {
   }
   async function startWorker(sheets) {
     if (worker) worker.terminate();
-    worker = new Worker('local-worker.js');
+    worker = new Worker('local-worker.js?v=2');
     worker.onmessage = async e => {
       const m = e.data, w = waiting[m.id]; delete waiting[m.id];
       if (!w) return;
