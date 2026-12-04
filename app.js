@@ -42,10 +42,18 @@ function fmtDate(s) { const d = parseD(s); return MONTHS[d.getMonth()] + ' ' + d
 
 // ---------- talking to the server ----------
 const SERVER = (window.BUDGET_SERVER_URL || '').trim();
+// No Google address in config.js? Then everything is kept in this browser (see local.js).
+const LOCAL = !SERVER || /PASTE/.test(SERVER);
 const TOKEN_KEY = 'myBudgetToken';
 const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } };
 const setToken = t => { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch (e) { } };
 async function api(path, body) {
+  if (LOCAL) {
+    if (!Local.unlocked()) { showLogin(); throw new Error('Please log in'); }
+    const j = await Local.run(path, body);
+    if (j && j.data) D = j.data;
+    return j ? j.result : null;
+  }
   let r;
   try {
     r = await fetch(SERVER, { method: 'POST', body: JSON.stringify({ path, body: body || {}, token: getToken() }) });
@@ -183,12 +191,19 @@ function bar(spent, goal) {
   const st = goalStatus(spent, goal), w = goal ? Math.min(100, spent / goal * 100) : 0;
   return `<div class="bar ${st}"><span style="width:${w}%"></span></div>`;
 }
+function backupReminder() {
+  if (!LOCAL || !D.transactions.length) return '';
+  const last = Local.lastBackup(), days = last ? (Date.now() - Date.parse(last)) / 864e5 : Infinity;
+  if (days < 14) return '';
+  return `<div class="alert warn">Your budget is saved only in this browser. ${last ? `Your last backup was ${Math.floor(days)} days ago.` : "You haven't made a backup yet."}
+    <button class="link" data-act="backup">Download a backup now</button>.</div>`;
+}
 function setupHints() {
   const hints = [];
   if (!D.income.length) hints.push(`Tell me your pay on the <button class="link" data-tab="income">Income</button> page.`);
   if (!D.transactions.length) hints.push(`Load your past transactions on the <button class="link" data-tab="import">Import CSV</button> page.`);
   if (!D.categories.some(c => c.goal)) hints.push(`Set spending goals on the <button class="link" data-tab="categories">Categories &amp; goals</button> page.`);
-  if (!D.settings.gmail_configured) hints.push(`Connect your alerts Gmail on the <button class="link" data-tab="gmail">Gmail alerts</button> page.`);
+  if (!LOCAL && !D.settings.gmail_configured) hints.push(`Connect your alerts Gmail on the <button class="link" data-tab="gmail">Gmail alerts</button> page.`);
   return hints.length ? `<div class="card"><h2>Getting started</h2><ol class="steps">${hints.map(h => `<li>${h}</li>`).join('')}</ol></div>` : '';
 }
 
@@ -218,7 +233,7 @@ function viewDashboard() {
   <div class="row"><div><h1>This ${word}: ${periodLabel(k, p, true)}</h1>
   <p class="lead">Everything you have earned, spent and saved so far this ${word}.</p></div>
   ${seg('period', p, [['week', 'Weekly'], ['month', 'Monthly']])}</div>
-  ${setupHints()}
+  ${setupHints()}${backupReminder()}
   ${warnings.map(([c, m]) => `<div class="alert ${c}">${m}</div>`).join('')}
   <div class="stats">
     <div class="stat"><div class="label">Income</div><div class="value in">${money(s.income)}</div>
@@ -324,6 +339,17 @@ function viewImport() {
 }
 
 function viewGmail() {
+  if (LOCAL) return `
+  <h1>Gmail purchase alerts</h1>
+  <div class="card"><h2>This needs the Google connection</h2>
+    <p>Right now your budget is saved only in this browser, so the app can't read email. Until you connect Google, add purchases by importing TD statements on the <button class="link" data-tab="import">Import CSV</button> page, or one at a time on the <button class="link" data-tab="transactions">Transactions</button> page.</p>
+    <p>When you're ready, connecting Google (about 15 minutes, see the README) gives you:</p>
+    <ul><li>TD purchase alert emails logged automatically, every few minutes</li><li>the same budget on your computer and your phone, always in sync</li></ul>
+    <p class="small muted">Your data comes with you: Settings → <i>Bring in data saved in this browser</i>.</p></div>
+  <div class="card"><h2>Test with an email</h2>
+    <p class="muted">You can still check how a TD alert email would be read. Paste its text here.</p>
+    <form data-form="testParse"><textarea name="text" placeholder="A purchase of $45.67 was made at COSTCO WHOLESALE on your TD credit card ending in 1234."></textarea>
+    <p><button class="btn secondary">Test</button></p></form><div id="parseResult"></div></div>`;
   const st = D.settings;
   const statusLine = st.gmail_last_error ? `<div class="alert bad">${esc(st.gmail_last_error)}</div>`
     : st.gmail_last_check ? `<div class="alert good">Last checked ${esc(st.gmail_last_check.slice(0, 16).replace('T', ' at '))}: ${esc(st.gmail_last_result || '')}</div>` : '';
@@ -466,7 +492,24 @@ function viewSettings() {
   <div class="card"><h2>Goal warnings</h2><form data-form="settings">
     <p><label>Warn me when a category reaches this % of its goal<input type="number" name="warn_percent" min="10" max="100" value="${esc(st.warn_percent || 80)}"></label></p>
     <button class="btn">Save</button></form></div>
-  <div class="card"><h2>App password</h2>
+  ${LOCAL ? `<div class="card"><h2>App password</h2>
+    <p class="muted">Your budget is locked with this password. It can't be recovered if you forget it, so write it down somewhere safe.</p>
+    <form data-form="password">
+      <p><label>Current password<input type="password" name="current" autocomplete="current-password" required></label></p>
+      <p><label>New password (10 or more characters)<input type="password" name="new" autocomplete="new-password" minlength="10" required></label></p>
+      <button class="btn">Change password</button></form>
+    <p class="btns" style="margin-top:14px"><button class="btn secondary" data-act="logout">Lock now</button></p></div>
+  <div class="card"><h2>Backups &amp; your phone</h2>
+    <p>Your budget is saved <b>only in this browser on this device</b>. Download a backup every week or two, and keep it somewhere safe.</p>
+    <p class="small muted">${Local.lastBackup() ? 'Last backup: ' + esc(fmtDate(Local.lastBackup().slice(0, 10))) : 'No backup yet.'}</p>
+    <p><button class="btn" data-act="backup">Download a backup</button></p>
+    <p><b>To use it on another device</b> (like moving it from your computer to your phone): download a backup here, send the file to the other device (AirDrop or email it to yourself), open this website there and choose <i>Restore from a backup</i>.</p>
+    <form data-form="restore"><p><label>Restore from a backup file (this replaces what's here)<input type="file" name="file" accept=".json,application/json" required></label></p>
+      <p><label>That backup's password<input type="password" name="password" autocomplete="off" required></label></p>
+      <button class="btn secondary">Restore</button></form></div>
+  <div class="card"><h2>Connect Google later</h2>
+    <p>To have TD alert emails logged automatically and your computer and phone stay in sync, follow the README on GitHub. Your data comes with you.</p></div></div>`
+  : `<div class="card"><h2>App password</h2>
     <p class="muted">Your budget only opens with this password. After 5 wrong tries, logins are blocked for 15 minutes.</p>
     <form data-form="password">
       <p><label>Current password<input type="password" name="current" autocomplete="current-password" required></label></p>
@@ -478,11 +521,38 @@ function viewSettings() {
   <div class="card"><h2>Your data &amp; backups</h2>
     <p>Everything is saved in the Google Sheet <a href="${esc(D.sheet_url)}" target="_blank" rel="noopener">My Budget</a> in this account's Google Drive. Each tab holds one kind of data.</p>
     <p>To back it up, open the sheet and choose <i>File → Download → Microsoft Excel</i>, or <i>File → Make a copy</i>.</p>
-    <p class="small muted">Look at the sheet as much as you like, but make changes in the app. Editing the tabs by hand can confuse it.</p></div></div>`;
+    <p class="small muted">Look at the sheet as much as you like, but make changes in the app. Editing the tabs by hand can confuse it.</p></div>
+  ${Local.hasData() ? `<div class="card"><h2>Bring in data saved in this browser</h2>
+    <p>You used My Budget before connecting Google. Enter the password you used then to move that data into your Google Sheet. <b>This replaces what's in the sheet.</b></p>
+    <form data-form="migrate"><p><label>Your old password<input type="password" name="password" autocomplete="off" required></label></p>
+    <button class="btn secondary">Bring it in</button></form></div>` : ''}
+  <div class="card"><h2>Restore from a backup file</h2>
+    <p class="muted">Bring in a backup file downloaded from the browser-only version of the app. <b>This replaces what's in the sheet.</b></p>
+    <form data-form="restore"><p><label>Backup file<input type="file" name="file" accept=".json,application/json" required></label></p>
+      <p><label>That backup's password<input type="password" name="password" autocomplete="off" required></label></p>
+      <button class="btn secondary">Restore</button></form></div></div>`}`;
 }
 
 function showLogin(first) {
   $('#tabs').hidden = true;
+  if (LOCAL) {
+    $('#main').innerHTML = first ? `<div class="card login"><h1>Welcome to My Budget</h1>
+    <p>Choose a password. Your budget will be saved <b>in this browser only</b>, locked with this password. Nothing is sent anywhere.</p>
+    <form data-form="firstPassword">
+      <p><label>New password (10 or more characters)<input type="password" name="password" autocomplete="new-password" minlength="10" required></label></p>
+      <p><label>Type it again<input type="password" name="password2" autocomplete="new-password" minlength="10" required></label></p>
+      <button class="btn">Start my budget</button></form>
+    <p class="small muted">Write the password down. It can't be recovered if you forget it.</p></div>
+    <div class="card login"><h2>Already have a backup?</h2><p class="muted">For example, one you downloaded on your computer and sent to this phone.</p>
+    <form data-form="restore"><p><label>Backup file<input type="file" name="file" accept=".json,application/json" required></label></p>
+      <p><label>That backup's password<input type="password" name="password" autocomplete="off" required></label></p>
+      <button class="btn secondary">Restore from a backup</button></form></div>`
+    : `<div class="card login"><h1>My Budget</h1><p class="muted">Enter your password to unlock your budget.</p>
+    <form data-form="login"><p><input type="password" name="password" aria-label="Password" autocomplete="current-password" required style="width:100%"></p>
+    <button class="btn">Unlock</button></form></div>`;
+    const f = $('#main input[type=password]'); if (f) f.focus();
+    return;
+  }
   $('#main').innerHTML = first ? `<div class="card login"><h1>Choose your password</h1>
     <p class="muted">This is the first time you're opening My Budget. Type the <b>setup code</b> shown in the Apps Script editor when you ran <i>setup</i>, then choose a password you'll use on your computer and phone.</p>
     <form data-form="firstPassword">
@@ -514,7 +584,17 @@ const ACTIONS = {
   delIncome: el => ask('Remove this pay entry?', 'Remove').then(y => y && act('/api/income/delete', { id: +el.dataset.id }, 'Removed')),
   recat: () => act('/api/recategorize', {}, r => `Re-sorted: ${r.changed} transaction(s) changed`),
   showUncat: () => { S.tab = 'transactions'; S.txCat = 'Uncategorized'; render(); },
-  logout: async () => { await api('/api/logout', {}).catch(() => {}); setToken(''); showLogin(); },
+  logout: async () => {
+    if (LOCAL) { Local.lock(); return showLogin(); }
+    await api('/api/logout', {}).catch(() => {}); setToken(''); showLogin();
+  },
+  backup: () => {
+    const blob = new Blob([Local.backupText()], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = 'my-budget-backup-' + today() + '.json'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('Backup downloaded. Keep it somewhere safe.'); render();
+  },
   logoutAll: () => ask('Log out on every computer and phone?', 'Log out').then(async y => { if (!y) return; await api('/api/logout', { everywhere: true }).catch(() => {}); setToken(''); showLogin(); }),
   gmailCheck: async () => { toast('Checking Gmail…'); await act('/api/gmail/check', {}, r => r.status || `${r.logged} new purchase(s) logged`).catch(() => {}); },
 };
@@ -539,19 +619,57 @@ const readFile = f => new Promise((ok, bad) => { const r = new FileReader(); r.o
 const FORMS = {
   async login(f) {
     busy(true);
+    if (LOCAL) {
+      try { await Local.unlock(f.password); await load(); } catch (e) { toast(e.message, true); } finally { busy(false); }
+      return;
+    }
     try { const r = await api('/api/login', { password: f.password }); setToken(r.token); await load(); }
     catch (e) { toast(e.message, true); } finally { busy(false); }
   },
   async firstPassword(f) {
     if (f.password !== f.password2) return toast("The two passwords don't match.", true);
     busy(true);
+    if (LOCAL) {
+      try { await Local.create(f.password); await load(); toast('Your budget is ready. Welcome!'); } catch (e) { toast(e.message, true); } finally { busy(false); }
+      return;
+    }
     try { const r = await api('/api/first_password', { code: f.code, password: f.password }); setToken(r.token); await load(); toast('Password saved. Welcome!'); }
     catch (e) { toast(e.message, true); } finally { busy(false); }
   },
   async password(f) {
     busy(true);
+    if (LOCAL) {
+      try {
+        if (String(f.new).length < 10) throw new Error('Use at least 10 characters for your password.');
+        await Local.changePassword(f.current, f.new); toast('Password changed. Old backups still open with their old password.'); render();
+      } catch (e) { toast(e.message, true); } finally { busy(false); }
+      return;
+    }
     try { const r = await api('/api/password', f); setToken(r.token); toast('Password changed. Other devices need to log in again.'); render(); }
     catch (e) { toast(e.message, true); } finally { busy(false); }
+  },
+  async restore(f, form) {
+    const file = form.querySelector('[name=file]').files[0];
+    if (!file) return;
+    const text = await readFile(file);
+    if (D && !(await ask("Replace your current budget with this backup?", 'Replace'))) return;
+    busy(true);
+    try {
+      if (LOCAL) { await Local.restore(text, f.password); await load(); }
+      else { const tables = await Local.openBackup(text, f.password); await act('/api/import_all', { tables }); }
+      toast('Backup restored.');
+    } catch (e) { toast(e.message, true); } finally { busy(false); }
+  },
+  async migrate(f) {
+    if (!(await ask("Replace what's in your Google Sheet with the data saved in this browser?", 'Replace'))) return;
+    busy(true);
+    try {
+      await Local.unlock(f.password);
+      const tables = await Local.currentTables();
+      const r = await act('/api/import_all', { tables });
+      Local.lock();
+      toast(`Done: ${r.transactions} transactions moved to your Google Sheet.`);
+    } catch (e) { toast(e.message, true); } finally { busy(false); }
   },
   addTx: f => act('/api/transaction/add', f, 'Added'),
   async importCsv(f, form) {
@@ -590,10 +708,14 @@ document.addEventListener('submit', e => {
 });
 
 async function start() {
-  if (!SERVER || /PASTE/.test(SERVER)) {
-    $('#tabs').hidden = true;
-    $('#main').innerHTML = `<div class="card login"><h1>Almost there</h1><p>This app isn't connected to your Google sheet yet. Open <code>config.js</code> on GitHub and paste your Apps Script <b>Web app URL</b> between the quotes. See the README, step 4.</p></div>`;
-    return;
+  if (LOCAL) {
+    if (!window.crypto || !crypto.subtle || !window.Worker) {
+      $('#main').innerHTML = `<div class="alert bad">This browser is too old to keep your budget safely. Please update it, or use a recent Safari or Chrome.</div>`;
+      return;
+    }
+    if (!Local.hasData()) return showLogin(true);
+    if (await Local.resume()) return load();
+    return showLogin();
   }
   if (!getToken()) {
     busy(true);

@@ -169,29 +169,30 @@ function openDb() {
   return db;
 }
 
+function rowsFrom_(db, name, values) {
+  const cols = TABLES[name], rows = [];
+  for (const v of values) {
+    if (!v || v.every(c => c === '' || c === null)) continue;
+    const o = {};
+    cols.forEach((c, i) => {
+      let x = v[i] === undefined ? '' : v[i];
+      if (x instanceof Date) x = Utilities.formatDate(x, db.tz, 'yyyy-MM-dd');
+      if (NUMERIC[c]) x = (x === '' || x === null) ? 0 : Number(x);
+      else if (c === 'goal') x = (x === '' || x === null) ? null : Number(x);
+      else x = x === null ? '' : String(x);
+      o[c] = x;
+    });
+    rows.push(o);
+  }
+  return rows;
+}
+
 function table(db, name) {
   if (db.t[name]) return db.t[name];
   const cols = TABLES[name];
-  let sh = db.ss.getSheetByName(name);
-  const rows = [];
-  if (sh && sh.getLastRow() > 1) {
-    const values = sh.getRange(2, 1, sh.getLastRow() - 1, cols.length).getValues();
-    for (const v of values) {
-      if (v.every(c => c === '' || c === null)) continue;
-      const o = {};
-      cols.forEach((c, i) => {
-        let x = v[i];
-        if (x instanceof Date) x = Utilities.formatDate(x, db.tz, 'yyyy-MM-dd');
-        if (NUMERIC[c]) x = (x === '' || x === null) ? 0 : Number(x);
-        else if (c === 'goal') x = (x === '' || x === null) ? null : Number(x);
-        else x = x === null ? '' : String(x);
-        o[c] = x;
-      });
-      rows.push(o);
-    }
-  }
-  db.t[name] = rows;
-  return rows;
+  const sh = db.ss.getSheetByName(name);
+  db.t[name] = sh && sh.getLastRow() > 1 ? rowsFrom_(db, name, sh.getRange(2, 1, sh.getLastRow() - 1, cols.length).getValues()) : [];
+  return db.t[name];
 }
 
 function save(db) {
@@ -689,6 +690,25 @@ const ACTIONS = {
   '/api/gmail/check'(db) {
     try { return gmailCheck(db); }
     catch (e) { setSetting(db, 'gmail_last_error', friendly(e)); setSetting(db, 'gmail_last_check', nowStr(db)); save(db); throw e; }
+  },
+
+  /** Replaces everything with data from a backup (or from the browser-only version of the app). */
+  '/api/import_all'(db, b) {
+    const tables = b && b.tables;
+    if (!tables || typeof tables !== 'object' || !Array.isArray(tables.Categories)) throw UserError("That doesn't look like a My Budget backup.");
+    for (const name of Object.keys(TABLES)) {
+      const values = Array.isArray(tables[name]) ? tables[name] : [];
+      const header = values[0] || [];
+      const idx = TABLES[name].map(c => header.indexOf(c));
+      db.t[name] = rowsFrom_(db, name, values.slice(1).map(r => idx.map(i => (i < 0 || !Array.isArray(r) ? '' : r[i]))));
+      db.dirty[name] = true;
+    }
+    if (!db.t.Categories.some(c => c.name === 'Uncategorized'))
+      db.t.Categories.push({ name: 'Uncategorized', kind: 'expense', goal: null, goal_period: 'month', keywords: '', sort: 999 });
+    db.settings = null;
+    // these belong to the place the data came from, not to this one
+    ['gmail_enabled', 'gmail_last_check', 'gmail_last_error', 'gmail_last_result'].forEach(k => setSetting(db, k, ''));
+    return { transactions: db.t.Transactions.length };
   },
 
   '/api/gmail/test'(db, b) {
