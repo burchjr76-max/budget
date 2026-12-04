@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="My Budget">
+<meta name="theme-color" content="#1f6f5c">
+<title>My Budget</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">My Budget <span class="private">🔒 private · password protected</span></div>
+  <nav id="tabs" hidden>
+    <button data-tab="dashboard">Summary</button>
+    <button data-tab="spending">Spending</button>
+    <button data-tab="transactions">Transactions</button>
+    <button data-tab="import">Import CSV</button>
+    <button data-tab="gmail">Gmail alerts</button>
+    <button data-tab="categories">Categories &amp; goals</button>
+    <button data-tab="income">Income</button>
+    <button data-tab="savings">Savings</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+</header>
+<main id="main"><p class="muted">Loading…</p></main>
+<div id="toast" hidden></div>
+<div id="ask" hidden><div class="card"><p id="askMsg"></p><div class="btns"><button class="btn danger" id="askYes">Delete</button><button class="btn secondary" id="askNo">Cancel</button></div></div></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
